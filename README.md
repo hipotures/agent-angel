@@ -133,7 +133,8 @@ successful result and marks it as stale.
   move the timeline to the left and open **Details** on the right.
 - **Runs** and **Wakes** show details for the selected card. Follow a session
   link to open its timeline at the corresponding step. The back button restores
-  the original selection, search filter and scroll position.
+  the original selection, search filter and scroll position. In **Wakes → Details**,
+  **Dismiss wake** closes an unacknowledged wake after confirmation.
 
 ## Sessions and steps
 
@@ -321,6 +322,8 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
   `A2_5H_POINTER` and `A2_WEEKLY_POINTER` to override the JSON Pointer paths
   for the remaining percentages. Each window must have at least 10% remaining.
   A missing source, an error or a stale snapshot keeps the wake in the queue.
+  See [Manage queued wakes](#manage-queued-wakes) for account corrections
+  and HTTP error diagnostics.
 - Set `A2_AUTO_APPROVE_CIDRS` to a comma-separated list of networks. The Hub
   checks the direct TCP peer address. Exclude proxies that handle enrollment
   for multiple untrusted clients.
@@ -331,11 +334,43 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
   HTTP and WebSocket connections.
 - On an operator workstation, install the binary and set `A2_HUB_URL`. Use
   `a2 node list --pending`, `a2 node approve NAME`, `a2 status --all`,
-  `a2 history --limit 20`, `a2 wakes` and `a2 commands`. Control operations
-  return a command ID. Check `a2 commands` for the result on the VM.
+  `a2 history --limit 20`, `a2 wakes` and `a2 commands`. Run control
+  operations return a command ID. Check `a2 commands` for the result on the VM.
 - Pause new wakes with `a2 drain --account ID`, `a2 drain --node NAME` or
   `a2 drain --global`. Use `a2 undrain ID` to remove one drain or `a2 undrain`
   to remove all drains.
+
+### Manage queued wakes
+
+Inspect the wake's state, account, `last_error` and `next_attempt_at` with
+`a2 wakes` or `a2 --json wakes`. Use `a2 ack RUN_ID` on the agent's node
+after delivery. For a wake still in the Hub queue, `a2 ack` may report
+`no wake`. Operators can manage these records directly on the Hub:
+
+```sh
+a2 wake dismiss RUN_OR_WAKE_ID
+a2 wake set-account RUN_OR_WAKE_ID ACCOUNT_ID
+```
+
+- **Dismiss** sets any unacknowledged wake (including `WAKING`) to `ACKED`
+  and closes pending delivery commands. The run's execution state and
+  acknowledgment timestamp are preserved. Use this when the notification
+  is no longer needed. The dashboard offers the same action under
+  **Wakes → Details → Dismiss wake**.
+- **Set account** corrects an account in `WAITING_QUOTA`, `HELD` or
+  `READY_TO_WAKE`. It updates the wake and the associated run's account
+  in the Hub, clears `last_error` and makes the wake eligible for an
+  immediate quota retry. Active drains are reevaluated for the new account.
+  Fix `A2_ACCOUNT` for future submissions as well.
+
+Both commands support `--json`, exact run names and full or unambiguous
+UUID prefixes for runs and wakes. If a run has several unacknowledged
+wakes, specify the wake ID. These operations are applied directly by the Hub.
+
+For HTTP errors from the quota provider, `last_error` includes the resolved
+request path, for example `404 Not Found (/api/v1/profiles/profile123/limits)`.
+Use that path to check the configured URL and resolved profile ID.
+With Agent Accounts, use the correct top-level profile ID as `ACCOUNT_ID`.
 
 ## Runner protocol
 
@@ -405,6 +440,9 @@ access, use Pangolin and block direct access to the Hub port.
 | POST /api/v1/sessions/{name}/close | `{}` | Closed session |
 | GET /api/v1/memos/{id} | Full run UUID | Current memo (`text`, `html`, `changed`), caching disabled |
 | GET /api/v1/runs/{id} | Name or ID | RunStatus, memo metadata and `command` argument array |
+| GET /api/v1/wakes | Optional `include_tests` | Wake list with state, account, error and retry time |
+| POST /api/v1/wakes/{id}/dismiss | `{}` | `wake_id`, `run_id`, `state` (`ACKED`) |
+| POST /api/v1/wakes/{id}/account | `{"account_id":"profile123"}` | `wake_id`, `run_id`, `account_id`, `state` |
 
 The node stores its UUID in `~/.local/state/agent-angel/node_id`. On connection
 it sends `HELLO` and receives `STATUS`. Only approved nodes receive commands.
