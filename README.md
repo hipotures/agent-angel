@@ -5,6 +5,92 @@ and manage runs. The same binary runs as the `angeld` user service on each node.
 The agent and its workload share a VM. The `angel-hub` service coordinates nodes
 and wakes agents when a run needs attention.
 
+## Installation
+
+Use a Linux account with a systemd user manager, cgroups v2 with CPU, memory
+and PID controllers delegated to the user, and user namespaces enabled.
+Install [stable Rust and Cargo](https://rustup.rs/). On Debian or Ubuntu,
+install the build tools and Bubblewrap with:
+
+```sh
+sudo apt update
+sudo apt install git build-essential pkg-config bubblewrap
+```
+
+Build the CLI from source as the user who will run the workloads:
+
+```sh
+git clone https://github.com/hipotures/agent-angel.git
+cd agent-angel
+cargo build --locked --release -p angel-cli --bin a2
+```
+
+Choose one setup below. Both use `a2 install` **without sudo**. It installs
+`a2` and `angeld` in `~/.local/bin`, writes `~/.config/agent-angel/node.toml`
+and starts the systemd user service `angeld.service`. Add
+`export PATH="$HOME/.local/bin:$PATH"` to your shell startup file if needed.
+After upgrading the binary or editing the configuration, wait for active runs
+to finish and run `systemctl --user restart angeld`.
+
+### Connect to an existing Hub
+
+Replace the HomeStack URL with your Hub address. If you have no Hub yet,
+skip to [Run a local Hub and node](#run-a-local-hub-and-node).
+
+```sh
+target/release/a2 install --hub-url http://angel.homestack.app:8080 --yes
+export PATH="$HOME/.local/bin:$PATH"
+systemctl --user is-active angeld
+a2 doctor --verify-sandbox
+a2 node list
+```
+
+The service should report `active`. If your node is `PENDING`, ask the Hub
+operator to verify its ID and run `a2 node approve ID` with that ID.
+Wait for `APPROVED` before submitting work.
+
+### Run a local Hub and node
+
+From the repository root, build the Hub and the
+[example runner](crates/angel-node/examples/runner.rs).
+
+```sh
+cargo build --locked --release -p angel-hub
+cargo build --locked --release -p angel-node --example runner
+```
+
+Start a local test Hub in one terminal. This setup works without AI accounts.
+
+```sh
+mkdir -p "$HOME/.local/state/agent-angel"
+A2_DB="$HOME/.local/state/agent-angel/angel.db" \
+A2_BIND=127.0.0.1:8080 A2_AUTO_APPROVE_CIDRS=127.0.0.1/32 \
+target/release/angel-hub
+```
+
+Open the [local dashboard](http://127.0.0.1:8080/). Leave the Hub running.
+In a second terminal, return to the repository root, install the node and
+submit the example workload.
+
+```sh
+target/release/a2 install --hub-url http://127.0.0.1:8080 --yes
+export PATH="$HOME/.local/bin:$PATH"
+a2 doctor --verify-sandbox
+a2 node list
+mkdir -p trial
+cp target/release/examples/runner trial/
+printf '%s\n' 'Verify that all 60 experiments finish.' > trial/memo.md
+a2 submit --session-dir trial --memo memo.md --profile cpu-strict --no-wake -- ./runner
+a2 status --all
+```
+
+To use an agent, set `A2_ACCOUNT` to the profile ID from agent-accounts.
+Optionally set `A2_AGENT` to `codex`, `claude`, `gemini` or `antigravity`.
+Replace `--no-wake` with `--reset-session`. The agent ends its turn when the
+node accepts the submission. Point the agent configuration to
+`~/.local/share/agent-angel/SKILL.md`, the installed copy of the
+[a2 skill](skills/a2/SKILL.md).
+
 ## Dashboard
 
 Open `/` on the Hub's API port. The default HomeStack address is
@@ -128,51 +214,6 @@ the flag. Older records without `is_test` count as regular runs. The CLI and
 API return both groups by default. On `/api/v1/runs` and `/api/v1/wakes`,
 `include_tests=false` filters results before the query limit applies.
 
-## Getting started
-
-Build the workspace and the [example runner](crates/angel-node/examples/runner.rs).
-
-```sh
-cargo build --workspace --release --locked
-cargo build -p angel-node --example runner --release --locked
-```
-
-Start a local test Hub in one terminal. This setup works without AI accounts.
-
-```sh
-mkdir -p "$HOME/.local/state/agent-angel"
-A2_DB="$HOME/.local/state/agent-angel/angel.db" \
-A2_BIND=127.0.0.1:8080 A2_AUTO_APPROVE_CIDRS=127.0.0.1/32 \
-target/release/angel-hub
-```
-
-The VM needs a systemd user manager, cgroups v2 with CPU, memory and PID
-controller delegation, Bubblewrap and user namespaces. The installer writes
-files to your home directory and enables `angeld.service`. On an existing
-installation, run `systemctl --user restart angeld` after changing the binary
-or configuration, once active runs have finished.
-
-In another terminal, install the node and submit the example workload.
-
-```sh
-target/release/a2 install --hub-url http://127.0.0.1:8080 --yes
-export PATH="$HOME/.local/bin:$PATH"
-a2 doctor --verify-sandbox
-a2 node list
-mkdir -p trial
-cp target/release/examples/runner trial/
-printf '%s\n' 'Verify that all 60 experiments finish.' > trial/memo.md
-a2 submit --session-dir trial --memo memo.md --profile cpu-strict --no-wake -- ./runner
-a2 status --all
-```
-
-To use an agent, set `A2_ACCOUNT` to the profile ID from agent-accounts.
-Optionally set `A2_AGENT` to `codex`, `claude`, `gemini` or `antigravity`.
-Replace `--no-wake` with `--reset-session`. The agent ends its turn when the
-node accepts the submission. Point the agent configuration to
-`~/.local/share/agent-angel/SKILL.md`, the installed copy of the
-[a2 skill](skills/a2/SKILL.md).
-
 ## Deployment and limits
 
 The [HomeStack manifest](.homestack/services/angel/) uses schema 3 and a
@@ -210,9 +251,8 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
 - Set `A2_AUTO_APPROVE_CIDRS` to a comma-separated list of networks. The Hub
   checks the direct TCP peer address. Exclude proxies that handle enrollment
   for multiple untrusted clients.
-- On each HomeStack VM, deploy the binary and copy
-  [node.toml](crates/angel-node/src/node.toml) to `~/.config/agent-angel/node.toml`.
-  Run `a2 install -y`. After an update, use `a2 doctor` to check user lingering
+- On each HomeStack VM, follow the [installation instructions](#installation).
+  After an update, use `a2 doctor` to check user lingering
   and controller delegation. Each node needs initial approval. While offline,
   it retains the last decision for the configured Hub URL. Allow outbound
   HTTP and WebSocket connections.
