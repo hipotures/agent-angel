@@ -312,6 +312,7 @@ async fn control(
         "sessions" | "runs" if act == "test" => {
             sessions::classify(&mut tx, &kind, &id, &body).await?
         }
+        "wakes" => queue::control(&mut tx, &id, &act, &body).await?,
         "sessions" if act == "close" => sessions::close(&mut tx, &id).await?,
         "nodes" => {
             let action: NodeAction = decode(act.to_uppercase())?;

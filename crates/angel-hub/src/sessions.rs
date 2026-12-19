@@ -101,6 +101,10 @@ pub async fn migrate(pool: &SqlitePool) -> Result<()> {
 pub async fn resolve(db: &mut SqliteConnection, kind: &str, key: &str) -> Result<String> {
     let (table, name) = match kind {
         "runs" => ("runs", "name"),
+        "wakes" => (
+            "(SELECT id, name FROM runs UNION ALL SELECT id, NULL FROM wakes)",
+            "name",
+        ),
         "sessions" => ("sessions", "name"),
         "nodes" => ("nodes", "hostname"),
         "drains" => ("drains", "id"),

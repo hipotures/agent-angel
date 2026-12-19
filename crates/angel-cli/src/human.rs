@@ -176,7 +176,11 @@ pub fn human(value: &Value) {
                 }
             }
         }
-        Value::Object(_) if value.get("run_id").is_some() && value.get("state").is_some() => {
+        Value::Object(_)
+            if value.get("run_id").is_some()
+                && value.get("state").is_some()
+                && value.get("wake_id").is_none() =>
+        {
             table(std::slice::from_ref(value), RUN)
         }
         Value::Object(map) => {

@@ -324,13 +324,34 @@ function showDetails(record) {
     ]));
   }
   const actions = $('#actions');
-  if (view!=='nodes' || record.status!=='PENDING') {
-    actions.firstChild?.remove();
-  } else if (!actions.firstChild) {
-    const button = element('button','Approve node','tm-btn tm-btn--primary');
-    button.onclick = approve;
-    actions.append(button);
+  const action = view==='nodes' && record.status==='PENDING' ? approve
+    : view==='wakes' && record.state!=='ACKED' ? dismissWake : null;
+  if (!action) {
+    actions.replaceChildren();
+  } else if (actions.firstChild?.onclick!==action) {
+    const button = element('button',action===approve?'Approve node':'Dismiss wake','tm-btn tm-btn--primary');
+    button.onclick = action;
+    actions.replaceChildren(button);
   }
+}
+let dismissPending=false;
+async function dismissWake() {
+  const wake=snapshot.wakes.find(w=>w.id===selected);
+  if (dismissPending || view!=='wakes' || !wake || wake.state==='ACKED') return;
+  dismissPending=true;
+  try {
+    const ok=await confirmDialog({title:'Dismiss wake?',body:stepName(wake)+' · '+short(wake.id)+'. This stops further delivery attempts. The run is unchanged.',
+      confirm:'Dismiss wake',cancel:'Cancel'});
+    if (!ok || view!=='wakes' || selected!==wake.id) return;
+    const response=await fetch('/api/v1/wakes/'+encodeURIComponent(wake.id)+'/dismiss',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(8000)
+    });
+    if (!response.ok || (await response.json()).state!=='ACKED') throw Error();
+    if (view==='wakes' && selected===wake.id) setText($('#message'),'Wake dismissed.');
+    await refresh();
+  } catch {
+    if (view==='wakes' && selected===wake.id) setText($('#message'),'Could not confirm dismissal. Check the wake status.');
+  } finally {dismissPending=false;}
 }
 async function approve() {
   const node = snapshot.nodes.find(n=>n.id===selected);

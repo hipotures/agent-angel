@@ -48,16 +48,16 @@ impl HttpJsonQuotaProvider {
 
     async fn get_json(&self, url: &str) -> Result<Value> {
         let err = |e: reqwest::Error| Error::Driver(e.without_url().to_string());
-        self.client
-            .get(url)
-            .send()
-            .await
-            .map_err(err)?
-            .error_for_status()
-            .map_err(err)?
-            .json()
-            .await
-            .map_err(err)
+        let response = self.client.get(url).send().await.map_err(err)?;
+        if response.error_for_status_ref().is_err() {
+            // Exclude credentials and query parameters from persisted diagnostics.
+            return Err(Error::Driver(format!(
+                "{} ({})",
+                response.status(),
+                response.url().path()
+            )));
+        }
+        response.json().await.map_err(err)
     }
 }
 

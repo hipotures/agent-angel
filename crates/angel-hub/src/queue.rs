@@ -77,15 +77,22 @@ pub async fn ingest(h: &Hub, e: &Event) -> Result<()> {
         }
         EventBody::Ack { run_id, wake_id } => {
             let id = wake_id.to_string();
-            ensure!(q("UPDATE wakes SET state='ACKED',acked_at=unixepoch() WHERE id=? AND run_id=? AND attempts>0").bind(&id).bind(run_id.to_string()).execute(&mut *db).await?.rows_affected()==1,"unknown wake");
-            q("UPDATE commands SET done=1 WHERE wake_id=?")
-                .bind(id)
-                .execute(&mut *db)
-                .await?;
-            q("UPDATE runs SET acked_at=unixepoch() WHERE id=?")
-                .bind(run_id.to_string())
-                .execute(&mut *db)
-                .await?;
+            let run = run_id.to_string();
+            let state: String =
+                scalar("SELECT state FROM wakes WHERE id=? AND run_id=? AND attempts>0")
+                    .bind(&id)
+                    .bind(&run)
+                    .fetch_optional(&mut *db)
+                    .await?
+                    .context("unknown wake")?;
+            // A late node ACK after dismissal must not mark the run as acknowledged.
+            if state != "ACKED" {
+                close_wake(db, &id).await?;
+                q("UPDATE runs SET acked_at=unixepoch() WHERE id=?")
+                    .bind(run)
+                    .execute(&mut *db)
+                    .await?;
+            }
             Some(*run_id)
         }
         EventBody::CommandResult { command_id, error } => {
@@ -132,7 +139,66 @@ pub async fn ingest(h: &Hub, e: &Event) -> Result<()> {
     tx.commit().await?;
     Ok(())
 }
+
+async fn close_wake(db: &mut SqliteConnection, id: &str) -> Result<()> {
+    q("UPDATE wakes SET state='ACKED',acked_at=unixepoch() WHERE id=?")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    q("UPDATE commands SET done=1 WHERE wake_id=? AND done=0")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 const HELD: &str = "EXISTS(SELECT 1 FROM drains d WHERE scope_type='global' OR (scope_type='account' AND scope_value=w.account_id) OR (scope_type='node' AND scope_value=(SELECT compute_node_id FROM runs WHERE id=w.run_id)))";
+pub async fn control(db: &mut SqliteConnection, key: &str, action: &str, body: &V) -> Result<V> {
+    let target = sessions::resolve(db, "wakes", key).await?;
+    let rows = q(
+        "SELECT id,run_id,state FROM wakes WHERE (id=?1 OR run_id=?1) AND state!='ACKED' LIMIT 2",
+    )
+    .bind(target)
+    .fetch_all(&mut *db)
+    .await?;
+    let row = rows.first().context("no unacknowledged wake")?;
+    ensure!(
+        rows.len() == 1,
+        "multiple unacknowledged wakes, use a wake ID"
+    );
+    let id: &str = row.get("id");
+    let run: &str = row.get("run_id");
+    match action {
+        "dismiss" => {
+            close_wake(db, id).await?;
+            Ok(json!({"wake_id":id,"run_id":run,"state":"ACKED"}))
+        }
+        "account" => {
+            ensure!(
+                matches!(
+                    row.get::<&str, _>("state"),
+                    "WAITING_QUOTA" | "HELD" | "READY_TO_WAKE"
+                ),
+                "wake is not queued"
+            );
+            let account = body["account_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .context("missing or invalid account_id")?;
+            q("UPDATE runs SET account_id=?1,spec=json_set(spec,'$.console.account_id',?1) WHERE id=?2")
+                .bind(account).bind(run).execute(&mut *db).await?;
+            q("UPDATE wakes SET account_id=?,last_error=NULL,next_attempt_at=unixepoch() WHERE id=?")
+                .bind(account).bind(id).execute(&mut *db).await?;
+            // Quota and account drains must be evaluated against the new account.
+            let state: String = scalar(&format!("UPDATE wakes AS w SET state=CASE WHEN {HELD} THEN 'HELD' ELSE 'WAITING_QUOTA' END WHERE id=? RETURNING state"))
+                .bind(id).fetch_one(db).await?;
+            Ok(json!({"wake_id":id,"run_id":run,"account_id":account,"state":state}))
+        }
+        _ => bail!("unsupported wake action"),
+    }
+}
+
 pub async fn tick(h: &Hub) -> Result<()> {
     let mut tx = h.db.begin().await?;
     q("UPDATE commands SET done=1 WHERE wake_id IN (SELECT id FROM wakes WHERE state='WAKING' AND next_attempt_at<=unixepoch())").execute(&mut *tx).await?;
@@ -160,7 +226,7 @@ pub async fn tick(h: &Hub) -> Result<()> {
         }
         let mut tx = h.db.begin().await?;
         let node: String = row.get("agent_node_id");
-        let result=q(&format!("UPDATE wakes AS w SET state='WAKING',attempts=attempts+1,next_attempt_at=unixepoch()+120,last_error=NULL WHERE id=? AND state='WAITING_QUOTA' AND NOT {HELD} AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND status='APPROVED')")).bind(&id).bind(&node).execute(&mut *tx).await?;
+        let result=q(&format!("UPDATE wakes AS w SET state='WAKING',attempts=attempts+1,next_attempt_at=unixepoch()+120,last_error=NULL WHERE id=? AND account_id=? AND state='WAITING_QUOTA' AND NOT {HELD} AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND status='APPROVED')")).bind(&id).bind(&account).bind(&node).execute(&mut *tx).await?;
         if result.rows_affected() == 1 {
             let spec: RunSpec = parse(row.get("spec"))?;
             let context = WakeContext {

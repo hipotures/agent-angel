@@ -607,9 +607,91 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             .await?
             .contains("closed")
     );
+    let waiting = wakes
+        .iter()
+        .find(|w| w["state"] == "WAITING_QUOTA")
+        .unwrap();
+    let wake = waiting["id"].as_str().unwrap();
+    let run = waiting["run_id"].as_str().unwrap();
+    let control = |key: &str, action: &str, body: Value| {
+        client
+            .post(format!("{api}/wakes/{key}/{action}"))
+            .json(&body)
+            .send()
+    };
+    let account = json!({"account_id":"corrected"});
+    let waking = wakes.iter().find(|w| w["state"] == "WAKING").unwrap()["id"]
+        .as_str()
+        .unwrap();
+    assert!(
+        control(waking, "account", account.clone())
+            .await?
+            .status()
+            .is_client_error()
+    );
+    assert!(
+        control(run, "account", json!({"account_id":" "}))
+            .await?
+            .status()
+            .is_client_error()
+    );
+    let updated = control(&run[..12].to_uppercase(), "account", account.clone())
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(updated["wake_id"], wake);
+    assert_eq!(updated["state"], "WAITING_QUOTA");
+    let status = client
+        .get(format!("{api}/runs/{run}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(status["account_id"], "corrected");
+    let dismissed = control(&wake[..12], "dismiss", json!({}))
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(dismissed["state"], "ACKED");
+    assert_eq!(dismissed["run_id"], run);
+    assert!(
+        control(wake, "account", account)
+            .await?
+            .status()
+            .is_client_error()
+    );
+    control(waking, "dismiss", json!({}))
+        .await?
+        .error_for_status()?;
     drop(p);
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn quota_error_reports_resolved_path_without_query() -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!(
+        "http://{}/profiles/{{id}}/limits?token=secret",
+        listener.local_addr()?
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new()).await.unwrap();
+    });
+    let error = angel_drivers::HttpJsonQuotaProvider::new(url)
+        .check("missing")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("404 Not Found (/profiles/missing/limits)"),
+        "{error}"
+    );
+    assert!(!error.contains("secret"));
     Ok(())
 }

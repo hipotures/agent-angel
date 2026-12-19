@@ -135,8 +135,23 @@ enum Cmd {
         action: Nodes,
     },
     Wakes,
+    /// Manage an outstanding wake by run name, run ID or wake ID.
+    Wake {
+        #[command(subcommand)]
+        action: WakeCommand,
+    },
     /// Show remote command outcomes, including rejection reasons.
     Commands,
+}
+#[derive(Subcommand)]
+enum WakeCommand {
+    /// Close a wake without changing the run.
+    Dismiss { run_or_wake_id: String },
+    /// Retry a queued wake with a different quota account.
+    SetAccount {
+        run_or_wake_id: String,
+        account_id: String,
+    },
 }
 #[derive(Subcommand)]
 enum SessionAction {
@@ -338,6 +353,16 @@ async fn execute(cli: Cli) -> Result<Value> {
             post(&format!("runs/{}/continue", segment(&id))).json(&json!({"no_wake":no_wake}))
         }
         Wakes => get("wakes"),
+        Wake { action } => match action {
+            WakeCommand::Dismiss { run_or_wake_id } => {
+                post(&format!("wakes/{}/dismiss", segment(&run_or_wake_id)))
+            }
+            WakeCommand::SetAccount {
+                run_or_wake_id,
+                account_id,
+            } => post(&format!("wakes/{}/account", segment(&run_or_wake_id)))
+                .json(&json!({"account_id":account_id})),
+        },
         Commands => get("commands"),
         Node { action } => match action {
             Nodes::List { pending } => {
