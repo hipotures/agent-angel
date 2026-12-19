@@ -7,47 +7,61 @@ and wakes agents when a run needs attention.
 
 ## Installation
 
+[Instrukcja po polsku — instalacja na GPU i rozwiązywanie problemów](INSTALL.pl.md)
+
+### Install a node from an existing checkout
+
+On Linux with Bash, Make, stable Rust and Bubblewrap, paste this block in the
+repository root as your regular user. For a fresh machine, start with
+[Prerequisites](#prerequisites). For a standalone test, use
+[Run a local Hub and node](#run-a-local-hub-and-node).
+
+A fresh install connects to `http://angel.homestack.app:8080`. Upgrades keep
+your configured Hub. To select a different Hub, replace `make install` below
+with `make install HUB_URL=https://your-hub.example`.
+
+```bash
+make install && {
+  export PATH="$HOME/.local/bin:$PATH"
+  grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' ~/.bashrc 2>/dev/null ||
+    printf '\n%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+  command -v a2
+  a2 --help
+  systemctl --user is-active angeld
+  a2 doctor
+  a2 node list
+}
+```
+
+You can now run **`a2` from any directory**. The block adds `~/.local/bin`
+to this shell and saves the export in `~/.bashrc` for future Bash sessions.
+`make install` builds the CLI, installs `a2` and `angeld` in `~/.local/bin`,
+creates `~/.config/agent-angel/node.toml` if missing and enables the
+`angeld` user service. After an upgrade, restart the service when idle
+with `systemctl --user restart angeld`.
+
+Expect `active` and `true` for `angeld`, `hub`, `systemd`, `bwrap` and
+`cgroups`. Run `a2 doctor --verify-sandbox` to test workload isolation.
+If the node is `PENDING`, have the Hub operator verify the ID from
+`~/.local/state/agent-angel/node_id` and run `a2 node approve ID`.
+Wait for `APPROVED` before submitting work.
+
+### Prerequisites
+
 Use a Linux account with a systemd user manager, cgroups v2 with CPU, memory
 and PID controllers delegated to the user, and user namespaces enabled.
 Install [stable Rust and Cargo](https://rustup.rs/). On Debian or Ubuntu,
-install the build tools and Bubblewrap with:
+install the build tools and Bubblewrap and clone the repository.
 
 ```sh
 sudo apt update
 sudo apt install git build-essential pkg-config bubblewrap
-```
-
-Build the CLI from source as the user who will run the workloads:
-
-```sh
 git clone https://github.com/hipotures/agent-angel.git
 cd agent-angel
-cargo build --locked --release -p angel-cli --bin a2
 ```
 
-Choose one setup below. Both use `a2 install` **without sudo**. It installs
-`a2` and `angeld` in `~/.local/bin`, writes `~/.config/agent-angel/node.toml`
-and starts the systemd user service `angeld.service`. Add
-`export PATH="$HOME/.local/bin:$PATH"` to your shell startup file if needed.
-After upgrading the binary or editing the configuration, wait for active runs
-to finish and run `systemctl --user restart angeld`.
-
-### Connect to an existing Hub
-
-Replace the HomeStack URL with your Hub address. If you have no Hub yet,
-skip to [Run a local Hub and node](#run-a-local-hub-and-node).
-
-```sh
-target/release/a2 install --hub-url http://angel.homestack.app:8080 --yes
-export PATH="$HOME/.local/bin:$PATH"
-systemctl --user is-active angeld
-a2 doctor --verify-sandbox
-a2 node list
-```
-
-The service should report `active`. If your node is `PENDING`, ask the Hub
-operator to verify its ID and run `a2 node approve ID` with that ID.
-Wait for `APPROVED` before submitting work.
+Continue with [node installation](#install-a-node-from-an-existing-checkout)
+or the local test below.
 
 ### Run a local Hub and node
 
@@ -73,7 +87,7 @@ In a second terminal, return to the repository root, install the node and
 submit the example workload.
 
 ```sh
-target/release/a2 install --hub-url http://127.0.0.1:8080 --yes
+make install HUB_URL=http://127.0.0.1:8080
 export PATH="$HOME/.local/bin:$PATH"
 a2 doctor --verify-sandbox
 a2 node list
@@ -94,22 +108,13 @@ node accepts the submission. Point the agent configuration to
 
 ### Fix `a2: command not found` in Bash
 
-From the repository root, check where the executable is:
+Run `"$HOME/.local/bin/a2" --help`. If it works, restore your Bash path below.
+If the file is missing, [install the node](#install-a-node-from-an-existing-checkout).
 
-```sh
-ls -l "$HOME/.local/bin/a2" ./target/release/a2
-```
-
-If only the second file exists, run `./target/release/a2 install --yes`
-for the default HomeStack Hub or use the installation command for your Hub
-above. If both files are missing, build the CLI first. Once
-`~/.local/bin/a2` exists, make it available in this shell and future Bash
-sessions:
-
-```sh
+```bash
 export PATH="$HOME/.local/bin:$PATH"
-grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' ~/.bashrc ||
-  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' ~/.bashrc 2>/dev/null ||
+  printf '\n%s\n' 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 command -v a2
 a2 --help
 ```
