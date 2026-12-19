@@ -1,7 +1,26 @@
 ---
 name: a2
-description: Submit long-running local scientific workloads to angeld, respond to wakeups and recover from resource alerts.
+description: Check prior runs and test flags, submit long-running local scientific workloads to angeld, respond to wakeups and recover from resource alerts.
 ---
+
+## Decide whether the user requested a new run
+
+**Questions about past runs are read-only.** For “Czy poprzednio puściłeś testowe runy?” or “Dlaczego nie oznaczyłeś ich jako testowe?”, identify the earlier runs and check each with `a2 --json status RUN_ID`. Report separately whether it ran and whether `data.is_test` was true. If records are unavailable, say what you could not verify.
+
+Do not submit, enqueue, retry or continue experiments in response to a question, complaint, installation or update request alone. Never launch replacements to correct a missing test flag. If intent is unclear, ask before launching. An instruction such as “nic nie uruchamiaj” remains in force until the user explicitly authorizes new work.
+
+## Mark every requested test
+
+**Every `a2 submit` for a test, smoke check, technical trial or system verification MUST include `--test`.** Apply it to every step in every session, including queued steps and the final wake-enabled step. Names, memo text, `--queue` and `--no-wake` do not set the flag.
+
+For “Uruchom dwie sesje testowe po trzy próby”, all six submissions require `--test`. Example for the first trial on a shared GPU:
+
+```sh
+a2 submit --test --queue gpu0 --session test-a --name trial-1 \
+  --session-dir test-a/trial-1 --memo memo.md --profile gpu-session --no-wake -- ./runner
+```
+
+Check each submission response for `is_test: true` (JSON path `data.is_test`). If missing or false, stop submitting, report the affected ID and do not resubmit.
 
 ## Plan resources before submitting
 
@@ -16,7 +35,7 @@ description: Submit long-running local scientific workloads to angeld, respond t
 1. Always supply a readable `--session` slug (for example `test-a-static-advanced`) and a descriptive `--name` for each step. Keep the slug stable within each logical group of trials. Use 1–80 ASCII letters, digits, hyphens or underscores. Run `a2 session list` and `a2 session show f3-search` to check an existing session. Reuse its exact name and node for every step. Only one step can run at a time in a session. A closed session cannot receive new runs.
 2. **The first line of memo.md must be one sentence summarizing the objective of this step, at most 256 characters.** For example, “Measure the baseline error on the held-out sample.” A leading Markdown heading marker is optional. The title, file path and SHA-256 digest are visible on the Hub. Keep credentials outside the directory. Below the first line record the hypothesis, paths, decision thresholds, next steps, checkpoint format and a reference to LEARNED.md.
 3. Run `a2 doctor --verify-sandbox` before using a new node. Choose `--profile cpu-strict` for CPU work or `--profile gpu-session` for work requiring a verified GPU. If omitting the profile, check the node first. The default is gpu-session when /dev/nvidiactl exists and cpu-strict otherwise.
-4. Set A2_ACCOUNT to the account profile ID and A2_AGENT to claude, codex, gemini or antigravity if detection is ambiguous. For a different resume command supply --resume-cmd as a JSON argv array. For example, run the following in the session directory.
+4. Set A2_ACCOUNT to the account profile ID and A2_AGENT to claude, codex, gemini or antigravity if detection is ambiguous. For a different resume command supply --resume-cmd as a JSON argv array. For a standard research run, use the following in the session directory. For a test, add `--test`.
 
    ```sh
    a2 submit --session f3-search --name baseline --session-dir . \
