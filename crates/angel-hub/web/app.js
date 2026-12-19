@@ -13,7 +13,7 @@ try { showTests.checked = localStorage.getItem(testsKey)==='true'; } catch {}
 showTests.onchange = () => {
   try { localStorage.setItem(testsKey,String(showTests.checked)); } catch {}
   if (sessionName) {
-    sessionData=null;
+    resetTimeline();
     $('#steps').replaceChildren();
     setText($('#session-meta'),'');
     $('#charts').hidden=true;
@@ -253,10 +253,23 @@ function drawList() {
 }
 let sessionsAvailable=true;
 let sessionName = '', sessionData, timelineRequest;
+function resetTimeline() {
+  timelineRequest?.abort();
+  timelineRequest = null;
+  sessionData = null;
+}
+function timelinePreview() {
+  const session = snapshot?.sessions.find(row=>row.name===sessionName);
+  if (!session) return null;
+  const runs = snapshot.runs.filter(run=>run.session_id===session.id);
+  if (!runs.length || runs.length!==session.run_count) return null;
+  // The runs list is newest first. Only the session endpoint includes events.
+  return {...session,runs:runs.reverse(),events:[],preview:true};
+}
 async function loadTimeline() {
   const name = sessionName;
   const includeTests = showTests.checked;
-  timelineRequest?.abort();
+  if (timelineRequest) return;
   const controller = new AbortController();
   timelineRequest = controller;
   const timeout = setTimeout(()=>controller.abort(),4500);
@@ -275,7 +288,10 @@ async function loadTimeline() {
     if (name===sessionName && controller===timelineRequest) {
       setText($('#timeline-note'),sessionData?'Timeline may be out of date.':'Session unavailable with the current filters.');
     }
-  } finally {clearTimeout(timeout);}
+  } finally {
+    clearTimeout(timeout);
+    if (timelineRequest===controller) timelineRequest=null;
+  }
 }
 function drawTimeline() {
   if (!sessionData) {
@@ -332,13 +348,14 @@ function drawTimeline() {
     index++;
   }
   for(const stale of previous.values()) stale.remove();
-  setText($('#timeline-note'),index?'':'No matching runs');
+  setText($('#timeline-note'),sessionData.preview?'Loading events…':index?'':'No matching runs');
 }
 
 function navigate() {
   const [name,slug] = location.hash.slice(1).split('/');
   sessionName = name==='sessions' && /^[a-zA-Z0-9_-]{1,80}$/.test(slug||'') ? slug : '';
-  sessionData = null;
+  resetTimeline();
+  if (sessionName) sessionData = timelinePreview();
   $('#steps').replaceChildren();
   $('#timeline').hidden=!sessionName;
   $('#workspace').classList.toggle('sessions',name==='sessions');
@@ -361,6 +378,7 @@ function navigate() {
   $('#workspace').hidden = view==='dashboard' || !!sessionName;
   if (sessionName) loadTimeline();
   if (snapshot) draw(snapshot);
+  else if (sessionName) drawTimeline();
   window.scrollTo(0,0);
 }
 function drawChart(runs,now) {
