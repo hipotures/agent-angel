@@ -172,7 +172,13 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(p): Query<Pa
         }
         "runs" => RUNS_SQL,
         "wakes" => {
-            "SELECT json_object('id',id,'run_id',run_id,'account_id',account_id,'state',state,'attempts',attempts,'event_type',event_type,'last_error',last_error,'next_attempt_at',next_attempt_at) FROM wakes ORDER BY rowid DESC"
+            "SELECT json_object('id',w.id,'run_id',w.run_id,'account_id',w.account_id,
+                'state',w.state,'attempts',w.attempts,'event_type',w.event_type,
+                'last_error',w.last_error,'next_attempt_at',w.next_attempt_at,
+                'is_test',json(iif(json_extract(r.spec,'$.is_test'),'true','false')))
+             FROM wakes w LEFT JOIN runs r ON r.id=w.run_id
+             WHERE ?1 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0)
+             ORDER BY w.rowid DESC"
         }
         "drains" => {
             "SELECT json_object('id',id,'scope',scope_type,'value',scope_value,'reason',reason) FROM drains"
@@ -198,6 +204,14 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(p): Query<Pa
                     .clamp(1, 10000),
             )
     }
+    if matches!(name.as_str(), "runs" | "wakes") {
+        let include_tests = p
+            .get("include_tests")
+            .map(|v| v.parse::<bool>())
+            .transpose()?
+            .unwrap_or(true);
+        query = query.bind(include_tests);
+    }
     let rows = query.fetch_all(&h.db).await?;
     Ok(Json(V::Array(
         rows.iter()
@@ -205,7 +219,7 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(p): Query<Pa
             .collect::<serde_json::Result<_>>()?,
     )))
 }
-const RUNS_SQL: &str = "SELECT json_object('run_id',r.id,'session_id',session_id,'node_id',compute_node_id,'hostname',hostname,'state',state,'account_id',account_id,'exit_code',exit_code,'fail_reason',fail_reason,'started_at',started_at,'finished_at',finished_at,'pause_requested',json(iif(pause_requested,'true','false')),'stop_requested',json(iif(stop_requested,'true','false')),'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1)) FROM runs r JOIN nodes n ON n.id=r.compute_node_id WHERE (?1 IS NULL OR r.id=?1) AND (?2 IS NULL OR n.id=?2 OR hostname=?2) AND (?3 IS NULL OR session_id=?3) ORDER BY r.rowid DESC LIMIT ?4";
+const RUNS_SQL: &str = "SELECT json_object('run_id',r.id,'is_test',json(iif(json_extract(r.spec,'$.is_test'),'true','false')),'session_id',session_id,'node_id',compute_node_id,'hostname',hostname,'state',state,'account_id',account_id,'exit_code',exit_code,'fail_reason',fail_reason,'started_at',started_at,'finished_at',finished_at,'pause_requested',json(iif(pause_requested,'true','false')),'stop_requested',json(iif(stop_requested,'true','false')),'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1)) FROM runs r JOIN nodes n ON n.id=r.compute_node_id WHERE (?1 IS NULL OR r.id=?1) AND (?2 IS NULL OR n.id=?2 OR hostname=?2) AND (?3 IS NULL OR session_id=?3) AND (?5 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0)) ORDER BY r.rowid DESC LIMIT ?4";
 async fn run(h: State<Hub>, Path(id): Path<String>) -> Api {
     let Json(v) = list(
         h,

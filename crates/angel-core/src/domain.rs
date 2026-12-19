@@ -175,6 +175,8 @@ pub struct Session {
 /// Commands are argv vectors, never shell strings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpec {
+    #[serde(default)]
+    pub is_test: bool,
     pub id: RunId,
     pub session: Session,
     pub agent_node_id: NodeId,

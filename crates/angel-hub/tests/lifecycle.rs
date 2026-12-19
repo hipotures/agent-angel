@@ -7,6 +7,7 @@ use std::time::Duration;
 fn sample() -> RunSpec {
     let node = NodeId::random();
     RunSpec {
+        is_test: false,
         id: RunId::random(),
         session: Session {
             id: SessionId::random(),
@@ -32,7 +33,8 @@ fn sample() -> RunSpec {
 }
 #[test]
 fn submit_pause_stop_continue_and_ack() -> Result<()> {
-    let run = sample();
+    let mut run = sample();
+    run.is_test = true;
     let first = command(&run)?;
     assert_eq!(first.argv, run.command);
     assert!(!first.env.contains_key("A2_CONTINUE"));
@@ -47,6 +49,7 @@ fn submit_pause_stop_continue_and_ack() -> Result<()> {
     assert!(stopped.apply(RunEvent::Started).is_err());
     let next = resume(&run, stopped, true, true, false)?;
     assert_ne!(next.id, run.id);
+    assert!(next.is_test);
     assert_eq!(next.session, run.session);
     assert_eq!(next.profile, run.profile);
     assert_eq!(next.command, run.command);
@@ -250,6 +253,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     let mut runs = vec![];
     for i in 0..20 {
         let mut s = sample();
+        s.is_test = i == 19;
         s.console.as_mut().unwrap().account_id = format!("account-{}", i % 4);
         let resp = client
             .post(format!("{api}/nodes/enroll"))
@@ -324,6 +328,27 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .json::<Vec<RunStatus>>()
         .await?;
     assert_eq!(list.len(), 20);
+    assert!(list[0].is_test);
+    assert_eq!(wakes.iter().filter(|w| w["is_test"] == true).count(), 1);
+    for collection in ["runs", "wakes"] {
+        let visible = client
+            .get(format!("{api}/{collection}?include_tests=false"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Vec<Value>>()
+            .await?;
+        assert_eq!(visible.len(), 19);
+        assert!(visible.iter().all(|row| row["is_test"] == false));
+    }
+    let latest = client
+        .get(format!("{api}/runs?include_tests=false&limit=1"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Vec<RunStatus>>()
+        .await?;
+    assert_eq!(latest[0].run_id, list[1].run_id);
     drop(p);
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));

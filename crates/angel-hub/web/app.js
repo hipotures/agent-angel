@@ -7,6 +7,18 @@ const element = (tag, text, cls = '') => {
   return el;
 };
 const settings = $('#settings');
+const showTests = $('#show-tests');
+const testsKey = 'agent-angel-show-tests';
+try { showTests.checked = localStorage.getItem(testsKey)==='true'; } catch {}
+showTests.onchange = () => {
+  try { localStorage.setItem(testsKey,String(showTests.checked)); } catch {}
+  if (!showTests.checked && snapshot) {
+    snapshot.runs = snapshot.runs.filter(run=>!run.is_test);
+    snapshot.wakes = snapshot.wakes.filter(wake=>!wake.is_test);
+    draw(snapshot);
+  }
+  refresh();
+};
 const zonePicker = $('#time-zone');
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const zones = new Set(['Europe/Warsaw', ...(Intl.supportedValuesOf?.('timeZone') ?? [])]);
@@ -40,8 +52,8 @@ zonePicker.onchange = () => {
 };
 const columns = {
   nodes: {hostname:'Node',status:'Status',last_seen_at:'Last seen',capabilities:'Capabilities',id:'Node ID'},
-  runs: {hostname:'Node',state:'State',started_at:'Start',finished_at:'Finished',exit_code:'Exit code',fail_reason:'Failure reason',wake_state:'Wake',run_id:'Run ID',session_id:'Session',account_id:'Account'},
-  wakes: {account_id:'Account',state:'State',event_type:'Event',attempts:'Attempts',next_attempt_at:'Next attempt',last_error:'Last error',run_id:'Run ID',id:'Wake ID'}
+  runs: {hostname:'Node',is_test:'Type',state:'State',started_at:'Start',finished_at:'Finished',exit_code:'Exit code',fail_reason:'Failure reason',wake_state:'Wake',run_id:'Run ID',session_id:'Session',account_id:'Account'},
+  wakes: {account_id:'Account',is_test:'Run type',state:'State',event_type:'Event',attempts:'Attempts',next_attempt_at:'Next attempt',last_error:'Last error',run_id:'Run ID',id:'Wake ID'}
 };
 let view = 'nodes', snapshot, timer, refreshing = false;
 function setText(el, value) {
@@ -53,7 +65,8 @@ function setStatus(state, message) {
 }
 const labels = {dashboard:'Dashboard',nodes:'Nodes',runs:'Runs',wakes:'Wakes'};
 const keyOf = row => row.id ?? row.run_id;
-const display = (row,key) => key.endsWith('_at') ? date(row[key])
+const display = (row,key) => key==='is_test' ? (row.is_test ? 'TEST' : 'Standard')
+  : key.endsWith('_at') ? date(row[key])
   : Array.isArray(row[key]) ? row[key].join(', ') : row[key] ?? '—';
 const tone = state => ['FAILED','HUNG','REVOKED'].includes(state) ? 'bad'
   : ['APPROVED','RUNNING','DONE','ACKED'].includes(state) ? 'good' : 'wait';
@@ -63,10 +76,11 @@ function recent(runs) {
   const latest = runs.slice(0,5);
   latest.forEach((run,i) => {
     const row = body.rows[i] || body.insertRow();
-    ['hostname','state','started_at','finished_at','exit_code','run_id'].forEach((key,j)=>{
+    ['hostname','is_test','state','started_at','finished_at','exit_code','run_id'].forEach((key,j)=>{
       const cell = row.cells[j] || row.insertCell();
       setText(cell,display(run,key));
-      if (key==='state' && cell.className!==tone(run.state)) cell.className=tone(run.state);
+      const cls = key==='state' ? tone(run.state) : key==='is_test' && run.is_test ? 'test-tag' : '';
+      if (cell.className!==cls) cell.className=cls;
     });
   });
   while (body.rows.length>latest.length) body.deleteRow(-1);
@@ -123,7 +137,9 @@ function makeCard(id) {
   const card = element('article','','tm-panel');
   card.dataset.id = id;
   const head = element('div','','tm-panel__head');
-  head.append(element('h2','','tm-panel__title'),element('span',''));
+  const tags = element('div','','row');
+  tags.append(element('span','TEST','test-tag'),element('span','','state'));
+  head.append(element('h2','','tm-panel__title'),tags);
   const body = element('div','','tm-panel__body');
   const button = element('button','Details','tm-btn tm-btn--sm tm-btn--ghost');
   button.onclick = () => {
@@ -152,7 +168,9 @@ function drawList() {
     existing.delete(id);
     if (list.children[i]!==card) list.insertBefore(card,list.children[i] ?? null);
     const state = record.state ?? record.status;
-    const badge = card.querySelector('span');
+    const testTag = card.querySelector('.test-tag');
+    if (testTag.hidden === !!record.is_test) testTag.hidden = !record.is_test;
+    const badge = card.querySelector('.state');
     const cls = 'state '+tone(state);
     if (badge.className!==cls) badge.className = cls;
     setText(badge,state);
@@ -262,17 +280,20 @@ function draw({nodes,runs,wakes},previous) {
 }
 async function refresh() {
   if (refreshing) return;
+  const includeTests = showTests.checked;
   refreshing = true;
   clearTimeout(timer);
   try {
     const entries = await Promise.all(Object.keys(columns).map(async key=>{
-      const response = await fetch('/api/v1/'+key,{cache:'no-store',signal:AbortSignal.timeout(4500)});
+      const filter = key==='nodes' || includeTests ? '' : '?include_tests=false';
+      const response = await fetch('/api/v1/'+key+filter,{cache:'no-store',signal:AbortSignal.timeout(4500)});
       if (!response.ok) throw Error(response.status);
       const rows = await response.json();
       if (!Array.isArray(rows)) throw Error('Invalid collection');
       const old = snapshot?.[key];
       return [key, old && JSON.stringify(old) === JSON.stringify(rows) ? old : rows];
     }));
+    if (showTests.checked!==includeTests) return;
     const previous = snapshot;
     snapshot = Object.fromEntries(entries);
     lastUpdated = Date.now();
@@ -283,7 +304,7 @@ async function refresh() {
     if (!snapshot) drawList();
   } finally {
     refreshing = false;
-    timer = setTimeout(refresh,5000);
+    timer = setTimeout(refresh,showTests.checked===includeTests ? 5000 : 0);
   }
 }
 window.addEventListener('hashchange', navigate);

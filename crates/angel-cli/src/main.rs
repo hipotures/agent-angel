@@ -45,6 +45,9 @@ enum Cmd {
     },
     /// Submit a local job. Arguments after -- are passed without a shell.
     Submit {
+        /// Mark this run as a test, hidden by default in the dashboard.
+        #[arg(long = "test")]
+        is_test: bool,
         #[arg(long)]
         memo: PathBuf,
         #[arg(long)]
@@ -170,6 +173,7 @@ async fn execute(cli: Cli) -> Result<Value> {
         Doctor { verify_sandbox } => return setup::doctor(&c, verify_sandbox).await,
         Ack { id } => return local(json!({"ack":id})).await,
         Submit {
+            is_test,
             memo,
             session_dir,
             profile,
@@ -200,6 +204,7 @@ async fn execute(cli: Cli) -> Result<Value> {
                 Some(target)
             };
             let spec = RunSpec {
+                is_test,
                 id: RunId::random(),
                 session: Session {
                     id: SessionId::random(),

@@ -77,3 +77,6 @@ header strong {font-size:13px}
 @media(max-width:360px){
   .tm-brand strong {display:none}
 }
+
+.test-setting {margin-top:16px;cursor:pointer}
+.test-tag {color:var(--tm-warning);font:600 12px var(--tm-font-mono)}

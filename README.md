@@ -18,6 +18,24 @@ Dashboard służy wyłącznie do podglądu.
 Wykres z 24 godzin i liczniki zadań obejmują maksymalnie 1000 ostatnich zadań.
 W razie błędu panel zachowuje ostatni odczyt i oznacza dane jako nieaktualne.
 
+## Zadania testowe
+
+Po aktualizacji Huba, CLI i usługi angeld można oznaczyć zadanie flagą `--test`.
+
+```sh
+mkdir -p ~/angel-test
+printf '%s\n' 'Dashboard test' > ~/angel-test/memo.md
+a2 submit --test --session-dir ~/angel-test --memo memo.md --profile cpu-strict --no-wake -- /usr/bin/sleep 120
+```
+
+W Settings zaznacz **Show test runs**, aby uwzględnić testy w statystykach,
+na listach Runs i Wakes oraz na wykresie. Domyślnie panel je ukrywa.
+Przeglądarka zapamiętuje ten wybór oraz ustawienie Time zone (domyślnie UTC).
+Flaga nie zmienia wykonania ani wybudzeń. Wznowienie dziedziczy oznaczenie.
+Starsze wpisy bez `is_test` są traktowane jak zwykłe zadania.
+CLI i API domyślnie zwracają obie grupy. Parametr `include_tests=false`
+na listach `/api/v1/runs` i `/api/v1/wakes` filtruje wyniki przed limitem.
+
 ## Uruchomienie
 
 Zbuduj workspace i przykładowego [runnera](crates/angel-node/examples/runner.rs).

@@ -688,9 +688,10 @@ fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
         n.emit(EventBody::Ack { run_id, wake_id })?;
         return Ok(json!({"acked":run_id}));
     }
-    let spec = serde_json::from_value(v)?;
+    let spec: RunSpec = serde_json::from_value(v)?;
+    let is_test = spec.is_test;
     let id = n.launch(spec)?;
-    Ok(json!({"run_id":id,"state":"SUBMITTED"}))
+    Ok(json!({"run_id":id,"state":"SUBMITTED","is_test":is_test}))
 }
 pub async fn daemon() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
