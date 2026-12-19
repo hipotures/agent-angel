@@ -265,8 +265,15 @@ The dashboard hides test runs by default. In **Settings**, select **Show test
 runs** to include them in statistics, lists, timelines and charts. The browser
 remembers this preference and the **Time zone** setting, which defaults to UTC.
 
-The flag leaves execution and wake behavior unchanged. Resumed runs inherit
-the flag. Older records without `is_test` count as regular runs. The CLI and
+In **Sessions**, select **Mark session as test** to cover existing and future
+steps, their timeline events and wakes. To undo, enable **Show test runs**
+and select **Remove session test flag**. Each run keeps its individual flag.
+For a mixed session, use **Mark run as test** or **Mark run as standard**
+in run or wake details. Sessions disappear when all their steps are hidden.
+
+Classification changes apply to all viewers. They do not cancel runs or wakes.
+A continuation inherits the original node submission flag. The session flag
+applies to continuations as well. Older records without `is_test` count as regular runs. The CLI and
 API return both groups by default. On `/api/v1/runs` and `/api/v1/wakes`,
 `include_tests=false` filters results before the query limit applies.
 
@@ -383,6 +390,8 @@ access, use Pangolin and block direct access to the Hub port.
 | POST /api/v1/submissions | Event with Submitted payload | Session ID, session name and step name |
 | GET /api/v1/sessions | Optional `include_tests` | Session list |
 | GET /api/v1/sessions/{name} | Name or ID | Session, steps, alerts and wakes |
+| POST /api/v1/sessions/{id}/test | `{"is_test":true}` or `false` for the flag | Set or clear the session override |
+| POST /api/v1/runs/{id}/test | Boolean `is_test` in a JSON object | Set the individual run flag |
 | POST /api/v1/sessions/{name}/close | `{}` | Closed session |
 | GET /api/v1/memos/{id} | Full run UUID | Current memo (`text`, `html`, `changed`), caching disabled |
 | GET /api/v1/runs/{id} | Name or ID | RunStatus, memo metadata and `command` argument array |

@@ -496,6 +496,48 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     assert_eq!(status["run_id"], spec.id.to_string());
     assert_eq!(status["command"], serde_json::json!(spec.command));
     assert!(data["runs"][0].get("command").is_none());
+    let mark = |key: &str, test: bool| {
+        client
+            .post(format!("{api}/{key}/test"))
+            .json(&json!({"is_test":test}))
+    };
+    let session_key = format!("sessions/{}", first["session_id"].as_str().unwrap());
+    let run_key = format!("runs/{}", spec.id);
+    for key in [&session_key, &run_key] {
+        mark(key, true).send().await?.error_for_status()?;
+        for collection in ["sessions", "runs", "wakes"] {
+            let rows = client
+                .get(format!("{api}/{collection}?include_tests=false"))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Vec<Value>>()
+                .await?;
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| r["session_name"] == "f3-search" || r["name"] == "f3-search")
+            );
+        }
+        let visible = show(true)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(visible["is_test"], true);
+        assert_eq!(visible["runs"][0]["is_test"], true);
+        assert_eq!(visible["runs"][1]["is_test"], true);
+        mark(key, false).send().await?.error_for_status()?;
+        let restored = show(false)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        assert_eq!(restored["run_count"], 1);
+        assert_eq!(restored["runs"][0]["run_id"], spec.id.to_string());
+    }
     let resumed = client
         .get(format!("{api}/runs/{}", next.id))
         .send()

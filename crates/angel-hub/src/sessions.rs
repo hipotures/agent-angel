@@ -83,6 +83,17 @@ pub async fn migrate(pool: &SqlitePool) -> Result<()> {
     q("CREATE INDEX IF NOT EXISTS commands_by_run ON commands(run_id)")
         .execute(&mut *tx)
         .await?;
+    // A session-wide override preserves each original run flag on undo.
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS test_sessions(
+        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
+        CREATE VIEW IF NOT EXISTS classified_runs AS
+        SELECT r.rowid AS run_order, r.*, t.session_id IS NOT NULL AS session_test,
+          (t.session_id IS NOT NULL OR coalesce(json_extract(r.spec,'$.is_test'),0)) AS is_test
+        FROM runs r LEFT JOIN test_sessions t ON t.session_id=r.session_id;",
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -204,6 +215,33 @@ pub async fn submit(State(h): State<Hub>, Json(event): Json<Event>) -> Api {
     ))
 }
 
+pub async fn classify(db: &mut SqliteConnection, kind: &str, key: &str, body: &V) -> Result<V> {
+    let test = body["is_test"]
+        .as_bool()
+        .context("is_test must be boolean")?;
+    let id = resolve(db, kind, key).await?;
+    if kind == "sessions" {
+        let sql = if test {
+            "INSERT OR IGNORE INTO test_sessions(session_id) VALUES(?)"
+        } else {
+            "DELETE FROM test_sessions WHERE session_id=?"
+        };
+        q(sql).bind(&id).execute(db).await?;
+    } else {
+        let result = q("UPDATE runs SET spec=json_set(spec,'$.is_test',json(?))
+            WHERE id=? AND session_id NOT IN (SELECT session_id FROM test_sessions)")
+        .bind(test.to_string())
+        .bind(&id)
+        .execute(db)
+        .await?;
+        ensure!(
+            result.rows_affected() == 1,
+            "remove the session test flag first"
+        );
+    }
+    Ok(json!({"id":id,"is_test":test}))
+}
+
 pub async fn close(db: &mut SqliteConnection, key: &str) -> Result<V> {
     let id = resolve(db, "sessions", key).await?;
     let name:Option<String>=scalar("UPDATE sessions SET status='CLOSED',closed_at=unixepoch(),updated_at=unixepoch()
@@ -215,13 +253,15 @@ pub async fn close(db: &mut SqliteConnection, key: &str) -> Result<V> {
 }
 
 pub const LIST:&str="WITH visible AS (
-    SELECT r.id,r.name,r.state,r.memo_title,r.session_id,json_extract(r.spec,'$.queue') AS queue,
+    SELECT r.id,r.name,r.state,r.is_test,r.session_test,r.memo_title,r.session_id,json_extract(r.spec,'$.queue') AS queue,
     row_number() OVER(PARTITION BY session_id ORDER BY
       CASE WHEN state IN ('RUNNING','PAUSED','SUBMITTED') THEN 0 WHEN state='QUEUED' THEN 1 ELSE 2 END,
       CASE WHEN state='QUEUED' THEN step ELSE -step END) AS position
-    FROM runs r WHERE (?2 IS NULL OR r.session_id=?2) AND (?1 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0))
+    FROM classified_runs r WHERE (?2 IS NULL OR r.session_id=?2) AND (?1 OR NOT r.is_test)
 )
 SELECT json_object('id',s.id,'name',s.name,'node_id',s.node_id,'hostname',n.hostname,'status',s.status,
+    'is_test',json(iif(min(v.is_test),'true','false')),
+    'session_test',json(iif(max(v.session_test),'true','false')),
     'activity',CASE WHEN s.status='CLOSED' THEN 'CLOSED' ELSE
       coalesce(max(CASE WHEN position=1 THEN CASE state WHEN 'DONE' THEN 'IDLE' ELSE state END END),'IDLE') END,
     'queue',max(CASE WHEN position=1 THEN v.queue END),
@@ -277,10 +317,10 @@ pub async fn show(State(h): State<Hub>, Path(key): Path<String>, Query(p): Query
     let timeline=scalar::<_,String>("SELECT item FROM (
         SELECT json_object('kind','ALERT','at',e.created_at/1000,'code',json_extract(e.payload_json,'$.report.code'),
         'summary',json_extract(e.payload_json,'$.report.summary'),'run_id',e.run_id) AS item,e.created_at AS t
-        FROM events e JOIN runs r ON r.id=e.run_id WHERE e.kind='ALERT' AND r.session_id=?1 AND (?2 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0))
+        FROM events e JOIN classified_runs r ON r.id=e.run_id WHERE e.kind='ALERT' AND r.session_id=?1 AND (?2 OR NOT r.is_test)
         UNION ALL
         SELECT json_object('kind','WAKE','at',w.created_at,'state',w.state,'cause',w.event_type,'run_id',w.run_id),w.created_at*1000
-        FROM wakes w JOIN runs r ON r.id=w.run_id WHERE r.session_id=?1 AND (?2 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0))
+        FROM wakes w JOIN classified_runs r ON r.id=w.run_id WHERE r.session_id=?1 AND (?2 OR NOT r.is_test)
     ) ORDER BY t").bind(&id).bind(tests).fetch_all(&mut *db).await?;
     data["events"] = V::Array(
         timeline

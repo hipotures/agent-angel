@@ -211,10 +211,10 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
                 'session_name',s.name,'run_name',r.name,'hostname',n.hostname,'memo_title',r.memo_title,
                 'created_at',w.created_at,'state',w.state,'attempts',w.attempts,'event_type',w.event_type,
                 'last_error',w.last_error,'next_attempt_at',w.next_attempt_at,
-                'is_test',json(iif(json_extract(r.spec,'$.is_test'),'true','false')))
-             FROM wakes w LEFT JOIN runs r ON r.id=w.run_id
+                'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')))
+             FROM wakes w LEFT JOIN classified_runs r ON r.id=w.run_id
              LEFT JOIN sessions s ON s.id=r.session_id LEFT JOIN nodes n ON n.id=r.compute_node_id
-             WHERE ?1 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0)
+             WHERE ?1 OR NOT r.is_test
              ORDER BY w.rowid DESC"
         }
         "drains" => {
@@ -267,7 +267,7 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
 const RUNS_SQL: &str = "SELECT json_object(
     'run_id',r.id,'run_name',r.name,'step',r.step,'session_name',s.name,'session_id',r.session_id,
     'memo_title',r.memo_title,'memo_path',r.memo_path,'memo_sha256',r.memo_sha256,
-    'is_test',json(iif(json_extract(r.spec,'$.is_test'),'true','false')),
+    'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),
     'node_id',r.compute_node_id,'hostname',n.hostname,'state',r.state,'account_id',r.account_id,
     'queue',json_extract(r.spec,'$.queue'),
     'stop_reason',(SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='STOP' ORDER BY rowid DESC LIMIT 1),
@@ -276,9 +276,9 @@ const RUNS_SQL: &str = "SELECT json_object(
     'pause_requested',json(iif(r.pause_requested,'true','false')),
     'stop_requested',json(iif(r.stop_requested,'true','false')),
     'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1))
-    FROM runs r JOIN nodes n ON n.id=r.compute_node_id JOIN sessions s ON s.id=r.session_id
+    FROM classified_runs r JOIN nodes n ON n.id=r.compute_node_id JOIN sessions s ON s.id=r.session_id
     WHERE (?1 IS NULL OR r.id=?1) AND (?2 IS NULL OR n.id=?2) AND (?3 IS NULL OR r.session_id=?3)
-    AND (?5 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0)) ORDER BY r.rowid DESC LIMIT ?4";
+    AND (?5 OR NOT r.is_test) ORDER BY r.run_order DESC LIMIT ?4";
 async fn run(h: State<Hub>, Path(id): Path<String>) -> Result<Response, ErrApi> {
     let Json(v) = list(
         h.clone(),
@@ -309,6 +309,9 @@ async fn control(
 ) -> Api {
     let mut tx = h.db.begin().await?;
     let value = match kind.as_str() {
+        "sessions" | "runs" if act == "test" => {
+            sessions::classify(&mut tx, &kind, &id, &body).await?
+        }
         "sessions" if act == "close" => sessions::close(&mut tx, &id).await?,
         "nodes" => {
             let action: NodeAction = decode(act.to_uppercase())?;

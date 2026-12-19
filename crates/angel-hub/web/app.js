@@ -251,7 +251,36 @@ copyCommand.onclick=async ()=>{
   copyTimer=setTimeout(()=>setText(copyCommand,'Copy'),2000);
 };
 
+let changingTest=false;
+function testAction(button,record,session) {
+  button.hidden=!record || (!session && record.session_test);
+  if (button.hidden) return;
+  const id=session ? record.id : record.run_id;
+  const test=!(session ? record.session_test : record.is_test);
+  const label=session ? (test?'Mark session as test':'Remove session test flag')
+    : (test?'Mark run as test':'Mark run as standard');
+  setText(button,label);
+  button.onclick=async()=>{
+    if (changingTest) return;
+    changingTest=true;
+    try {
+      const scope=session ? (test?'All current and future runs in this session and their wakes will be marked as tests.'
+        :'Each run will return to its individual test setting.') : 'Applies to this run and its wakes.';
+      const name=session ? record.name : stepName(record);
+      if (!await confirmDialog({title:label+'?',body:name+' · '+short(id)+'. '+scope+' This changes visibility for everyone. Execution is unaffected.',confirm:label,cancel:'Cancel'})) return;
+      const response=await fetch('/api/v1/'+(session?'sessions':'runs')+'/'+encodeURIComponent(id)+'/test',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({is_test:test}),signal:AbortSignal.timeout(8000)
+      });
+      if (!response.ok || (await response.json()).is_test!==test) throw Error();
+      if (test && !showTests.checked && sessionName && (session || sessionData?.runs.length===1)) location.hash='sessions';
+      await refresh();
+    } catch {
+      setStatus('error','Could not update the test flag. Check the Hub and refresh.');
+    } finally {changingTest=false;}
+  };
+}
 function showDetails(record) {
+  testAction($('#run-test'),record?.run_id ? record : null,false);
   const run=view==='runs' || sessionName ? record : null;
   memoActions(run);
   showCommand(run?.run_id);
@@ -496,6 +525,7 @@ function showEvents(history) {
 }
 const stepContent = new WeakMap();
 function drawTimeline() {
+  testAction($('#session-test'),sessionData,true);
   if (!sessionData) {
     showDetails(null);
     setText($('#timeline-note'),'Loading session…');
