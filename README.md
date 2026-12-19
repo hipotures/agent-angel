@@ -91,6 +91,28 @@ node accepts the submission. Point the agent configuration to
 `~/.local/share/agent-angel/SKILL.md`, the installed copy of the
 [a2 skill](skills/a2/SKILL.md).
 
+### Fix `a2: command not found` in Bash
+
+From the repository root, check where the executable is:
+
+```sh
+ls -l "$HOME/.local/bin/a2" ./target/release/a2
+```
+
+If only the second file exists, run `./target/release/a2 install --yes`
+for the default HomeStack Hub or use the installation command for your Hub
+above. If both files are missing, build the CLI first. Once
+`~/.local/bin/a2` exists, make it available in this shell and future Bash
+sessions:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' ~/.bashrc ||
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+command -v a2
+a2 --help
+```
+
 ## Dashboard
 
 Open `/` on the Hub's API port. The default HomeStack address is
