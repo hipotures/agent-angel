@@ -22,11 +22,15 @@ a2 submit --test --queue gpu0 --session test-a --name trial-1 \
 
 Check each submission response for `is_test: true` (JSON path `data.is_test`). If missing or false, stop submitting, report the affected ID and do not resubmit.
 
-## Plan resources before submitting
+## Run sequentially unless the user explicitly requests parallel execution
 
-- Count experiments and sessions separately from concurrency. Check `a2 status --all`, `a2 session list`, available CPU, RAM, GPU memory, other workloads and the requirements for comparable results. Record the intended concurrency, queue and rationale in the memo.
-- For comparable trials sharing one GPU, default to sequential execution across **all** sessions. Reuse the same node-local queue name (for example `--queue gpu0`) from the first submission onward. A queue name does not select or reserve a device. Check for competing jobs outside the queue. Only run concurrently when capacity and the study design justify it.
-- One `a2 submit --queue gpu0` both submits and schedules a step. An empty queue starts immediately. Later steps start automatically in acceptance order. Pausing holds the slot. Completion, failure or stopping releases it. Different queues and unqueued jobs may run concurrently. Never drop the queue flag to work around an error.
+**Default to one experiment at a time across all sessions, on CPU and GPU, for both tests and standard runs.** Only run experiments concurrently when the user explicitly requests parallel execution. Multiple sessions, a large batch, independent trials, available hardware and spare capacity never imply permission to overlap runs.
+
+- “Uruchom dwie sesje po trzy eksperymenty” means six sequential runs. “Uruchom 100 eksperymentów” means 100 sequential runs. “Uruchom po dwa równolegle” permits at most two at once, subject to resource limits.
+- Before submitting, check `a2 status --all`, `a2 session list`, other workloads, CPU, RAM, GPU memory and comparability requirements. Record the plan and queue in the memo.
+- Use one shared `--queue` from the first submission onward, including across sessions and follow-up turns. Reuse the relevant existing queue. If none exists, use a stable name such as `gpu0` or `serial`. Never split a sequential batch across queues. A queue name does not select or reserve hardware.
+- Queues are local to a node. If work could overlap across nodes, outside the queue or on a node without queue support, submit only one step at a time after confirming the preceding step has finished. Never bypass a queue error by dropping the flag.
+- One `a2 submit --queue gpu0` both submits and schedules a step. An empty queue starts immediately. Later steps start automatically in acceptance order. Pausing holds the slot. Completion, failure or stopping releases it. Different queues and unqueued jobs may run concurrently.
 - Use distinct prepared directories and memos for outstanding steps. Do not edit them while waiting. Queue only independent trials that should run even after a failure. For adaptive studies submit one step and decide on the next after wake.
 - For a predetermined batch, prepare all steps first. Submit in order with `--no-wake` for intermediate steps and one final wake per serial batch. Check each acceptance and record each ID. Stop submitting on error and reconcile accepted IDs with `a2 status --all`. Never resubmit a `QUEUED` job. If the user cancels the batch, cancel waiting steps before stopping the active step.
 
@@ -38,7 +42,7 @@ Check each submission response for `is_test: true` (JSON path `data.is_test`). I
 4. Set A2_ACCOUNT to the account profile ID and A2_AGENT to claude, codex, gemini or antigravity if detection is ambiguous. For a different resume command supply --resume-cmd as a JSON argv array. For a standard research run, use the following in the session directory. For a test, add `--test`.
 
    ```sh
-   a2 submit --session f3-search --name baseline --session-dir . \
+   a2 submit --queue serial --session f3-search --name baseline --session-dir . \
      --memo memo.md --profile cpu-strict --reset-session -- ./runner
    ```
 
