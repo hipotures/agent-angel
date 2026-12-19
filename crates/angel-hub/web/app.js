@@ -131,14 +131,19 @@ function showDetails(record) {
       fields.append(element('dt',label,'tm-label'),element('dd',''));
     }
   }
-  Object.keys(columns[view]).forEach((key,i)=>setText(fields.children[2*i+1],display(record,key)));
   const ids = $('#identifiers');
   const raw = Object.entries(record).filter(([k,v])=>v && ['id','run_id','session_id','node_id','memo_sha256'].includes(k));
+  const singleKey = raw.length===1 ? raw[0][0] : null;
+  Object.keys(columns[view]).forEach((key,i)=>{
+    setText(fields.children[2*i+1],key===singleKey ? record[key] : display(record,key));
+  });
+  ids.hidden = !raw.length || (singleKey!==null && Object.hasOwn(columns[view],singleKey));
   const signature = JSON.stringify(raw);
   if (ids.dataset.signature!==signature) {
+    detail.scrollTop=0;
     ids.open=false;
     ids.dataset.signature=signature;
-    ids.querySelector('dl').replaceChildren(...raw.flatMap(([k,v])=>[
+    ids.querySelector('dl').replaceChildren(...(ids.hidden ? [] : raw).flatMap(([k,v])=>[
       element('dt',k.replaceAll('_',' '),'tm-label'),element('dd',v)
     ]));
   }

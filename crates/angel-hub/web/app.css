@@ -53,7 +53,9 @@ header .tm-btn {font-size:12px;padding:5px}
 #list [aria-current=true] .tm-panel__head {background:var(--tm-select-bg)}
 #list p {margin:0 0 10px;color:var(--tm-text-2)}
 #workspace:not(.sessions) #list .memo {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#detail {position:sticky;top:calc(var(--tm-topbar-h) + 12px)}
+@media(min-width:900px){
+  #detail {position:sticky;top:calc(var(--tm-topbar-h) + 12px);max-height:calc(100dvh - var(--tm-topbar-h) - 24px);overflow-y:auto}
+}
 dl {margin:0}
 dd {margin:4px 0 14px;font:13px var(--tm-font-mono)}
 #message:empty,#empty:empty {display:none}
