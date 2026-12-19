@@ -116,7 +116,7 @@ a2 --help
 ## Dashboard
 
 Open `/` on the Hub's API port. The default HomeStack address is
-`http://angel.homestack.app:8080/`. Laravel Rust 0.2 starts the application
+`http://angel.homestack.app:8080/`. Laravel Rust 0.4.0 starts the application
 and handles `/healthz`. Axum serves the dashboard, API and WebSocket.
 The binary includes The Mechanics 0.1.12 and IBM Plex fonts.
 
