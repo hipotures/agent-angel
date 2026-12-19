@@ -58,7 +58,16 @@ header .tm-btn {font-size:12px;padding:5px}
   #detail {position:sticky;top:calc(var(--tm-topbar-h) + 12px);max-height:calc(100dvh - var(--tm-topbar-h) - 24px);overflow-y:auto}
 }
 dl {margin:0}
-dd {margin:4px 0 14px;font:13px var(--tm-font-mono)}
+/* Shared field hierarchy across panels, tables, metrics and settings. */
+:root {--field-label:#b9b4ff}
+:root[data-tm-theme="light"] {--field-label:#514183}
+:root[data-tm-theme="coffee"] {--field-label:#e9b5d8}
+.tm-label,.tm-kpi__label,.tm-table thead th,.test-setting {
+  color:var(--field-label);
+  font-weight:600;
+}
+#detail dt {font-size:11px;letter-spacing:.08em}
+#detail dd {margin:3px 0 14px;font:14px/1.45 var(--tm-font-mono);color:var(--tm-text);overflow-wrap:anywhere}
 #message:empty,#empty:empty {display:none}
 @media(max-width:899px){
 #workspace {grid-template-columns:minmax(0,1fr)}
