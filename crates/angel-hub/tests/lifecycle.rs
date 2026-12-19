@@ -206,8 +206,10 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
                         .map(|i| {
                             json!({
                                 "id":format!("profile-{i}"),
-                                "display_name":format!("Profile {i}"),
-                                "account":{"provider_id":format!("account-{i}")}
+                                "provider":if i==3 {"antigravity"} else {"codex"},
+                                "display_name":if i==3 {"agy@example.com".into()} else {format!("Profile {i}")},
+                                "account":if i==3 {json!({"provider_id":null,"email":null})}
+                                    else {json!({"provider_id":format!("account-{i}"),"email":"agy@example.com"})}
                             })
                         })
                         .collect::<Vec<_>>(),
@@ -301,7 +303,13 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     for i in 0..20 {
         let mut s = sample();
         s.is_test = i == 19;
-        s.console.as_mut().unwrap().account_id = format!("account-{}", i % 4);
+        let console = s.console.as_mut().unwrap();
+        if i % 4 == 3 {
+            console.agent = AgentType::Antigravity;
+            console.account_id = "agy@example.com".into();
+        } else {
+            console.account_id = format!("account-{}", i % 4);
+        }
         let resp = client
             .post(format!("{api}/nodes/enroll"))
             .json(&Enrollment {
@@ -367,9 +375,13 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .await?;
     assert_eq!(wakes.len(), 20);
     assert!(wakes.iter().all(|w| {
-        w["account_name"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("Profile "))
+        w["account_name"].as_str().is_some_and(|name| {
+            if w["agent"] == "ANTIGRAVITY" {
+                name == "agy@example.com"
+            } else {
+                name.starts_with("Profile ")
+            }
+        })
     }));
     assert_eq!(wakes.iter().filter(|w| w["state"] == "WAKING").count(), 4);
     let list = client

@@ -3,7 +3,7 @@ use serde_json::Value;
 pub struct HttpJsonQuotaProvider {
     url: String,
     client: reqwest::Client,
-    names: std::sync::RwLock<std::collections::HashMap<String, String>>,
+    names: std::sync::RwLock<std::collections::HashMap<(String, Option<&'static str>), String>>,
 }
 impl HttpJsonQuotaProvider {
     pub fn new(url: String) -> Self {
@@ -63,26 +63,92 @@ impl HttpJsonQuotaProvider {
     }
 }
 
-// Explicit profile IDs take precedence over auto-detected provider IDs.
-fn resolve_profile<'a>(profiles: &'a Value, account: &str) -> Result<&'a str> {
+fn provider_name(agent: AgentType) -> &'static str {
+    match agent {
+        AgentType::Codex => "codex",
+        AgentType::ClaudeCode => "claude",
+        AgentType::Gemini => "gemini",
+        AgentType::Antigravity => "antigravity",
+    }
+}
+
+// Explicit profile IDs take precedence over auto-detected provider IDs and emails.
+fn resolve_profile<'a>(
+    profiles: &'a Value,
+    account: &str,
+    agent: Option<AgentType>,
+) -> Result<&'a str> {
     let profiles = profiles
         .as_array()
         .ok_or(Error::Invalid("invalid Agent Accounts profile list"))?;
+    let compatible = |profile: &Value| {
+        agent.is_none_or(|agent| {
+            profile["provider"]
+                .as_str()
+                .is_none_or(|p| p == provider_name(agent))
+        })
+    };
     let profile = if let Some(exact) = profiles.iter().find(|p| p["id"] == account) {
-        exact
-    } else {
-        let mut matches = profiles
-            .iter()
-            .filter(|p| p["account"]["provider_id"] == account);
-        let first = matches.next().ok_or(Error::Invalid(
-            "no Agent Accounts profile matches this account",
-        ))?;
-        if matches.next().is_some() {
+        if !compatible(exact) {
             return Err(Error::Invalid(
-                "multiple Agent Accounts profiles match; set A2_ACCOUNT to the profile ID",
+                "Agent Accounts profile belongs to a different agent type",
             ));
         }
-        first
+        exact
+    } else {
+        let eligible = profiles.iter().filter(|p| compatible(p));
+        let mut matches: Vec<_> = eligible
+            .clone()
+            .filter(|p| p["account"]["provider_id"] == account)
+            .collect();
+        if matches.is_empty() {
+            matches = eligible
+                .clone()
+                .filter(|p| {
+                    p["account"]["email"]
+                        .as_str()
+                        .is_some_and(|email| email.eq_ignore_ascii_case(account))
+                })
+                .collect();
+        }
+        // Some Antigravity profiles expose no account identity yet. Operators
+        // can use the exact signed-in email as their profile's display name.
+        if matches.is_empty()
+            && let Some(agent) = agent
+            && account.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
+                    && !account.chars().any(char::is_whitespace)
+            })
+        {
+            matches = eligible
+                .filter(|p| {
+                    p["provider"] == provider_name(agent)
+                        && ["provider_id", "email"].iter().all(|key| {
+                            p["account"][key]
+                                .as_str()
+                                .is_none_or(|value| value.trim().is_empty())
+                        })
+                        && p["display_name"]
+                            .as_str()
+                            .is_some_and(|name| name.trim().eq_ignore_ascii_case(account))
+                })
+                .collect();
+        }
+        match matches.as_slice() {
+            [profile] => *profile,
+            [] => {
+                return Err(Error::Invalid(
+                    "no Agent Accounts profile matches this account",
+                ));
+            }
+            _ => {
+                return Err(Error::Invalid(
+                    "multiple Agent Accounts profiles match; set A2_ACCOUNT to the profile ID",
+                ));
+            }
+        }
     };
     if profile["enabled"] == false || profile["deleting"] == true {
         return Err(Error::Invalid(
@@ -98,9 +164,23 @@ fn resolve_profile<'a>(profiles: &'a Value, account: &str) -> Result<&'a str> {
 #[async_trait::async_trait]
 impl QuotaProvider for HttpJsonQuotaProvider {
     fn account_name(&self, account: &str) -> Option<String> {
-        self.names.read().unwrap().get(account).cloned()
+        self.account_name_for_agent(account, None)
+    }
+    fn account_name_for_agent(&self, account: &str, agent: Option<AgentType>) -> Option<String> {
+        self.names
+            .read()
+            .unwrap()
+            .get(&(account.to_owned(), agent.map(provider_name)))
+            .cloned()
     }
     async fn check(&self, account: &str) -> Result<QuotaDecision> {
+        self.check_for_agent(account, None).await
+    }
+    async fn check_for_agent(
+        &self,
+        account: &str,
+        agent: Option<AgentType>,
+    ) -> Result<QuotaDecision> {
         if account.trim().is_empty() {
             return Err(Error::Invalid("missing quota account ID"));
         }
@@ -109,7 +189,7 @@ impl QuotaProvider for HttpJsonQuotaProvider {
         let profiles;
         let id = if let Some(base) = self.url.strip_suffix("/api/v1/profiles/{id}/limits") {
             profiles = self.get_json(&format!("{base}/api/v1/profiles")).await?;
-            let id = resolve_profile(&profiles, account)?;
+            let id = resolve_profile(&profiles, account, agent)?;
             if let Some(name) = profiles
                 .as_array()
                 .and_then(|items| items.iter().find(|p| p["id"] == id))
@@ -117,8 +197,11 @@ impl QuotaProvider for HttpJsonQuotaProvider {
                 .filter(|name| !name.trim().is_empty())
             {
                 let mut names = self.names.write().unwrap();
-                names.insert(account.to_owned(), name.to_owned());
-                names.insert(id.to_owned(), name.to_owned());
+                names.insert(
+                    (account.to_owned(), agent.map(provider_name)),
+                    name.to_owned(),
+                );
+                names.insert((id.to_owned(), agent.map(provider_name)), name.to_owned());
             }
             id
         } else {
@@ -139,6 +222,72 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn email_matches_the_submitting_agent_provider() {
+        let profiles = json!([
+            {"id":"codex","provider":"codex","account":{"email":"person@example.com"}},
+            {"id":"agy","provider":"antigravity","account":{"email":"Person@example.com"}},
+        ]);
+        assert_eq!(
+            resolve_profile(
+                &profiles,
+                "person@example.com",
+                Some(AgentType::Antigravity)
+            ),
+            Ok("agy")
+        );
+        assert_eq!(
+            resolve_profile(&profiles, "person@example.com", Some(AgentType::Codex)),
+            Ok("codex")
+        );
+        assert!(resolve_profile(&profiles, "person@example.com", None).is_err());
+        assert!(resolve_profile(&profiles, "codex", Some(AgentType::Antigravity)).is_err());
+        let mut ambiguous = profiles.clone();
+        ambiguous.as_array_mut().unwrap().push(
+            json!({"id":"agy2","provider":"antigravity","account":{"email":"person@example.com"}}),
+        );
+        assert!(
+            resolve_profile(
+                &ambiguous,
+                "person@example.com",
+                Some(AgentType::Antigravity)
+            )
+            .is_err()
+        );
+        assert_eq!(
+            resolve_profile(&ambiguous, "agy2", Some(AgentType::Antigravity)),
+            Ok("agy2")
+        );
+    }
+
+    #[test]
+    fn email_named_profile_is_a_fallback_when_identity_is_unavailable() {
+        let profiles = json!([
+            {"id":"codex","provider":"codex","display_name":"user@example.com","account":{"email":"user@example.com"}},
+            {"id":"agy","provider":"antigravity","display_name":"USER@example.com","account":{"email":null,"provider_id":null}},
+            {"id":"other","provider":"antigravity","display_name":"other@example.com","account":{"email":"different@example.com"}},
+        ]);
+        assert_eq!(
+            resolve_profile(&profiles, "user@example.com", Some(AgentType::Antigravity)),
+            Ok("agy")
+        );
+        assert_eq!(
+            resolve_profile(&profiles, "user@example.com", Some(AgentType::Codex)),
+            Ok("codex")
+        );
+        assert!(
+            resolve_profile(&profiles, "other@example.com", Some(AgentType::Antigravity)).is_err()
+        );
+        let mut ambiguous = profiles.clone();
+        ambiguous
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"agy2","provider":"antigravity","display_name":"user@example.com"}));
+        assert!(
+            resolve_profile(&ambiguous, "user@example.com", Some(AgentType::Antigravity)).is_err()
+        );
+    }
+
+    #[test]
     fn only_unambiguous_profiles_can_authorize_wakes() {
         let profiles = json!([
             {"id":"one","account":{"provider_id":"shared"}},
@@ -147,9 +296,9 @@ mod tests {
             {"id":"four","enabled":false,"account":{"provider_id":"disabled"}},
             {"id":"five","deleting":true}
         ]);
-        assert_eq!(resolve_profile(&profiles, "one"), Ok("one"));
+        assert_eq!(resolve_profile(&profiles, "one", None), Ok("one"));
         for id in ["shared", "unknown", "disabled", "five"] {
-            assert!(resolve_profile(&profiles, id).is_err());
+            assert!(resolve_profile(&profiles, id, None).is_err());
         }
     }
 }

@@ -80,15 +80,19 @@ fn herdr_pane_registry_selects_agent_and_account() {
         assert_eq!(console.target, std::env::var("HERDR_PANE_ID").unwrap());
         assert_eq!(
             console.agent,
-            if expected == "gemini" {
-                AgentType::Gemini
-            } else {
-                AgentType::Codex
+            match expected.to_str().unwrap() {
+                "gemini" => AgentType::Gemini,
+                "agy" | "antigravity" => AgentType::Antigravity,
+                _ => AgentType::Codex,
             }
         );
         assert_eq!(
             console.account_id,
-            format!("{}-profile", expected.to_string_lossy())
+            if expected == "agy" || expected == "antigravity" {
+                "agy-user@example.com".to_owned()
+            } else {
+                format!("{}-profile", expected.to_string_lossy())
+            }
         );
         return;
     }
@@ -126,7 +130,18 @@ fi
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    for agent in ["codex", "gemini"] {
+    let agy = dir.join("agy");
+    fs::write(
+        &agy,
+        r#"#!/bin/sh
+[ "$1 $2" = "login --status" ] || exit 1
+[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "true" ] || exit 1
+printf 'Signed in as agy-user@example.com (Google OAuth).\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(agy, fs::Permissions::from_mode(0o700)).unwrap();
+    for agent in ["codex", "gemini", "agy", "antigravity"] {
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "herdr_pane_registry_selects_agent_and_account"])
             .env("PATH", &path)

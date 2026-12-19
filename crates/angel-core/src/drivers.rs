@@ -1,4 +1,4 @@
-use crate::{ConsoleRef, Error, Result, RunId, WakeCause};
+use crate::{AgentType, ConsoleRef, Error, Result, RunId, WakeCause};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,8 +36,9 @@ pub struct WakeContext {
     pub summary_path: PathBuf,
 }
 pub type Environment = BTreeMap<String, String>;
+#[async_trait]
 pub trait AgentAdapter: Send + Sync {
-    fn detect_account(&self, pid: u32, env: &Environment) -> Result<Option<String>>;
+    async fn detect_account(&self, pid: u32, env: &Environment) -> Result<Option<String>>;
     fn reset_command(&self) -> &str;
     fn format_wakeup(&self, ctx: &WakeContext) -> String;
 }
@@ -83,6 +84,20 @@ pub struct QuotaDecision {
 #[async_trait]
 pub trait QuotaProvider: Send + Sync {
     async fn check(&self, account_id: &str) -> Result<QuotaDecision>;
+    async fn check_for_agent(
+        &self,
+        account_id: &str,
+        _agent: Option<AgentType>,
+    ) -> Result<QuotaDecision> {
+        self.check(account_id).await
+    }
+    fn account_name_for_agent(
+        &self,
+        account_id: &str,
+        _agent: Option<AgentType>,
+    ) -> Option<String> {
+        self.account_name(account_id)
+    }
     fn account_name(&self, _account_id: &str) -> Option<String> {
         None
     }

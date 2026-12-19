@@ -211,7 +211,7 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
         "runs" => RUNS_SQL,
         "sessions"=>sessions::LIST,
         "wakes" => {
-            "SELECT json_object('id',w.id,'run_id',w.run_id,'account_id',w.account_id,
+            "SELECT json_object('id',w.id,'run_id',w.run_id,'account_id',w.account_id,'agent',json_extract(r.spec,'$.console.agent'),
                 'session_name',s.name,'run_name',r.name,'hostname',n.hostname,'memo_title',r.memo_title,
                 'created_at',w.created_at,'state',w.state,'attempts',w.attempts,'event_type',w.event_type,
                 'last_error',w.last_error,'next_attempt_at',w.next_attempt_at,
@@ -279,7 +279,7 @@ const RUNS_SQL: &str = "SELECT json_object(
     'run_id',r.id,'run_name',r.name,'step',r.step,'session_name',s.name,'session_id',r.session_id,
     'memo_title',r.memo_title,'memo_path',r.memo_path,'memo_sha256',r.memo_sha256,
     'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),'tags',json(r.tags),
-    'node_id',r.compute_node_id,'hostname',n.hostname,'state',r.state,'account_id',r.account_id,
+    'node_id',r.compute_node_id,'hostname',n.hostname,'state',r.state,'account_id',r.account_id,'agent',json_extract(r.spec,'$.console.agent'),
     'queue',json_extract(r.spec,'$.queue'),
     'stop_reason',(SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='STOP' ORDER BY rowid DESC LIMIT 1),
     'pause_reason',CASE WHEN r.pause_requested OR r.state='PAUSED' THEN (SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='PAUSE' ORDER BY rowid DESC LIMIT 1) END,
@@ -309,9 +309,10 @@ fn decorate_row(h: &Hub, row: &mut V) {
     if let Some(name) = row["session_name"].as_str().and_then(dashboard_url) {
         row["dashboard_url"] = json!(name);
     }
+    let agent = serde_json::from_value::<AgentType>(row["agent"].clone()).ok();
     if let Some(name) = row["account_id"]
         .as_str()
-        .and_then(|id| h.quota.account_name(id))
+        .and_then(|id| h.quota.account_name_for_agent(id, agent))
     {
         row["account_name"] = json!(name);
     }
@@ -319,7 +320,7 @@ fn decorate_row(h: &Hub, row: &mut V) {
         for wake in wakes {
             if let Some(name) = wake["account_id"]
                 .as_str()
-                .and_then(|id| h.quota.account_name(id))
+                .and_then(|id| h.quota.account_name_for_agent(id, agent))
             {
                 wake["account_name"] = json!(name);
             }

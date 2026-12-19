@@ -213,7 +213,9 @@ pub async fn tick(h: &Hub) -> Result<()> {
             continue;
         }
         let id: String = row.get("id");
-        let decision = h.quota.check(&account).await;
+        let spec: RunSpec = parse(row.get("spec"))?;
+        let agent = spec.console.as_ref().map(|console| console.agent);
+        let decision = h.quota.check_for_agent(&account, agent).await;
         if !decision.as_ref().is_ok_and(angel_hub::quota_ready) {
             let retry = decision
                 .as_ref()
@@ -221,14 +223,13 @@ pub async fn tick(h: &Hub) -> Result<()> {
                 .and_then(|d| d.retry_after_secs)
                 .unwrap_or(30)
                 .clamp(1, 604800);
-            q("UPDATE wakes SET last_error=?,next_attempt_at=unixepoch()+? WHERE account_id=? AND state='WAITING_QUOTA'").bind(decision.err().map(|e|e.to_string()).unwrap_or("quota unavailable".into())).bind(retry as i64).bind(&account).execute(&h.db).await?;
+            q("UPDATE wakes SET last_error=?,next_attempt_at=unixepoch()+? WHERE account_id=? AND state='WAITING_QUOTA' AND run_id IN (SELECT id FROM runs WHERE json_extract(spec,'$.console.agent') IS ?)").bind(decision.err().map(|e|e.to_string()).unwrap_or("quota unavailable".into())).bind(retry as i64).bind(&account).bind(agent.map(label)).execute(&h.db).await?;
             continue;
         }
         let mut tx = h.db.begin().await?;
         let node: String = row.get("agent_node_id");
         let result=q(&format!("UPDATE wakes AS w SET state='WAKING',attempts=attempts+1,next_attempt_at=unixepoch()+120,last_error=NULL WHERE id=? AND account_id=? AND state='WAITING_QUOTA' AND NOT {HELD} AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND status='APPROVED')")).bind(&id).bind(&account).bind(&node).execute(&mut *tx).await?;
         if result.rows_affected() == 1 {
-            let spec: RunSpec = parse(row.get("spec"))?;
             let context = WakeContext {
                 run_id: spec.id,
                 cause: decode(row.get("event_type"))?,

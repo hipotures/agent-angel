@@ -108,7 +108,11 @@ comes from the agent. If the account cannot be uniquely resolved, set
 `A2_ACCOUNT` or pass `--account` with the Agent Accounts profile ID.
 Use `a2 doctor --json` inside each agent pane to inspect the detected pane,
 agent and account. Installing from a pane reports the same information.
-Set `A2_AGENT` to `codex`, `claude`, `gemini` or `antigravity` if
+For Antigravity (`agy`), A2 reads the signed-in email from `agy login --status`
+using the agent process account environment. The Hub matches the email to the
+Antigravity provider in Agent Accounts. If that profile has no account identity,
+its display name can be the exact email address. Set `A2_AGENT` to `codex`, `claude`,
+`gemini`, `agy` or `antigravity` if
 automatic agent detection is unavailable. A conflicting Herdr agent is rejected.
 Replace `--no-wake` with `--reset-session`. The agent ends its turn when the
 node accepts the submission. Point the agent configuration to
@@ -341,7 +345,10 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
   `https://limits.hs.armum.eu/`. For the Agent Accounts endpoint above, the Hub
   reads `GET /api/v1/profiles` on each quota check, including retries of pending
   wakes. It prefers a top-level profile `id`, then looks for a unique
-  `account.provider_id` match. For ambiguous accounts, set `A2_ACCOUNT` to the
+  `account.provider_id` match, with a case-insensitive `account.email` fallback.
+  Matches are restricted to the submitting agent provider when the profile
+  declares its provider. A profile with no account identity can use the exact
+  email as its display name. For ambiguous accounts, set `A2_ACCOUNT` to the
   desired profile ID before submitting. Other URL templates use the submitted
   identifier directly. Saved application settings take
   precedence on update. For an existing installation, correct any outdated

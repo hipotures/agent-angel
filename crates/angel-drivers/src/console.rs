@@ -10,8 +10,9 @@ pub struct Agent(pub AgentType);
 pub type ClaudeCodeAdapter = Agent;
 pub type CodexAdapter = Agent;
 pub type AntigravityAdapter = Agent;
+#[async_trait::async_trait]
 impl AgentAdapter for Agent {
-    fn detect_account(&self, pid: u32, env: &Environment) -> Result<Option<String>> {
+    async fn detect_account(&self, pid: u32, env: &Environment) -> Result<Option<String>> {
         if let Some(id) = env.get("A2_ACCOUNT").filter(|id| !id.trim().is_empty()) {
             return Ok(Some(id.clone()));
         }
@@ -22,11 +23,57 @@ impl AgentAdapter for Agent {
                 .filter_map(|s| s.split_once('='))
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| v.to_owned())
+                .or_else(|| env.get(name).cloned())
         };
         if let Some(account) = var("A2_ACCOUNT").filter(|id| !id.trim().is_empty()) {
             return Ok(Some(account));
         }
-        let home = std::env::home_dir().ok_or(Error::Invalid("home"))?;
+        if self.0 == AgentType::Antigravity {
+            // The supported status command reports the signed-in email without
+            // exposing OAuth credentials. Preserve the selected process's account
+            // storage and keyring environment when several profiles are in use.
+            let mut command = tokio::process::Command::new("agy");
+            command.args(["login", "--status"]).kill_on_drop(true);
+            for name in [
+                "HOME",
+                "XDG_CONFIG_HOME",
+                "XDG_DATA_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_STATE_HOME",
+                "DBUS_SESSION_BUS_ADDRESS",
+            ] {
+                if let Some(value) = var(name) {
+                    command.env(name, value);
+                }
+            }
+            command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+            let Ok(Ok(output)) =
+                tokio::time::timeout(Duration::from_secs(5), command.output()).await
+            else {
+                return Ok(None);
+            };
+            if !output.status.success() {
+                return Ok(None);
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            return Ok(stdout.lines().find_map(|line| {
+                let email = line
+                    .trim()
+                    .strip_prefix("Signed in as ")?
+                    .split_whitespace()
+                    .next()?;
+                let (local, domain) = email.split_once('@')?;
+                (!local.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
+                    && !email.chars().any(char::is_control))
+                .then(|| email.to_owned())
+            }));
+        }
+        let home = var("HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(std::env::home_dir)
+            .ok_or(Error::Invalid("home"))?;
         let (file, fields) = match self.0 {
             AgentType::ClaudeCode => (
                 var("CLAUDE_CONFIG_DIR")
@@ -46,7 +93,7 @@ impl AgentAdapter for Agent {
                 vec!["/tokens/account_id"],
             ),
             AgentType::Gemini => (home.join(".gemini/google_accounts.json"), vec!["/active"]),
-            AgentType::Antigravity => return Ok(None),
+            AgentType::Antigravity => unreachable!(),
         };
         let v: Value =
             serde_json::from_slice(&fs::read(file).unwrap_or_default()).unwrap_or_default();
@@ -103,7 +150,9 @@ fn agent_type(name: &str) -> Option<AgentType> {
         "claude" | "claude-code" | "claude_code" => Some(AgentType::ClaudeCode),
         "codex" => Some(AgentType::Codex),
         "gemini" | "gemini-cli" | "gemini_cli" => Some(AgentType::Gemini),
-        "antigravity" => Some(AgentType::Antigravity),
+        "agy" | "antigravity" | "antigravity-cli" | "antigravity_cli" => {
+            Some(AgentType::Antigravity)
+        }
         _ => None,
     }
 }
@@ -111,7 +160,7 @@ fn agent_type(name: &str) -> Option<AgentType> {
 fn process_agent(program: &str) -> Option<AgentType> {
     let program = program.rsplit('/').next()?.trim().trim_end_matches(".js");
     agent_type(program).or_else(|| {
-        for name in ["codex", "claude", "gemini", "antigravity"] {
+        for name in ["codex", "claude", "gemini", "antigravity", "agy"] {
             if program
                 .strip_prefix(name)
                 .is_some_and(|suffix| suffix.starts_with('-'))
@@ -229,7 +278,8 @@ impl ConsoleDriver for Terminal {
             "cannot identify the agent in this pane; set A2_AGENT",
         ))?;
         c.account_id = Agent(c.agent)
-            .detect_account(pid, &env::vars().collect())?
+            .detect_account(pid, &env::vars().collect())
+            .await?
             .unwrap_or_default();
         Ok(c)
     }
@@ -278,19 +328,7 @@ impl ConsoleDriver for Terminal {
         {
             return Ok(agent == c.agent && fs::metadata(format!("/proc/{pid}")).is_ok());
         }
-        let name = match c.agent {
-            AgentType::ClaudeCode => "claude",
-            AgentType::Codex => "codex",
-            AgentType::Antigravity => "antigravity",
-            AgentType::Gemini => "gemini",
-        };
-        let cmd = fs::read(format!("/proc/{pid}/cmdline")).map_err(err)?;
-        Ok(cmd.split(|b| *b == 0).take(2).any(|s| {
-            String::from_utf8_lossy(s)
-                .split('/')
-                .next_back()
-                .is_some_and(|s| s.starts_with(name))
-        }))
+        Ok(proc_agent(pid) == Some(c.agent))
     }
     async fn is_user_active(&self, c: &ConsoleRef) -> Result<Typing> {
         if !self.0 {
