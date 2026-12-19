@@ -341,6 +341,7 @@ function navigate() {
   $('#steps').replaceChildren();
   $('#timeline').hidden=!sessionName;
   $('#workspace').classList.toggle('sessions',name==='sessions');
+  $('#workspace').classList.toggle('runs',name==='runs');
   $('#charts').hidden=true;
   setText($('#session-meta'),'');
   view = Object.hasOwn(labels,name) ? name : 'dashboard';

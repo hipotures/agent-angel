@@ -80,6 +80,9 @@ header strong {font-size:13px}
 
 .test-setting {margin-top:16px;cursor:pointer}
 .test-tag {color:var(--tm-warning);font:600 12px var(--tm-font-mono)}
+@media(min-width:900px){
+  #workspace.runs {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+}
 #workspace.sessions {grid-template-columns:minmax(0,1fr)}
 .session-card,summary {cursor:pointer}
 .session-card:hover {border-color:var(--tm-accent)}
