@@ -130,7 +130,6 @@ summary {font-weight:600;margin-bottom:8px}
 #charts {margin-left:auto}
 #dashboard td:last-child {white-space:normal;min-width:16ch;overflow-wrap:anywhere;line-height:1.45}
 #dashboard td:nth-child(2) {white-space:normal;max-width:22ch;overflow-wrap:anywhere}
-#run-test,#memo-actions {margin-bottom:14px}
 #memo-status {color:var(--tm-text-2)}
 #memo-preview {--tm-dialog-w:min(52rem,calc(100vw - 2rem))}
 #memo-preview iframe {display:block;border:0;width:100%;height:60dvh;background:var(--tm-surface);color-scheme:inherit}
@@ -154,3 +153,58 @@ summary {font-weight:600;margin-bottom:8px}
 #steps li[data-state="DONE"]::before {background:var(--tm-success)}
 #steps li:is([data-state="FAILED"],[data-state="HUNG"])::before {background:var(--tm-danger)}
 #steps li:is([data-state="QUEUED"],[data-state="PAUSED"])::before {background:var(--tm-warning)}
+
+/* Compact execution details and tag controls. */
+.row,.tm-dialog__foot,#actions {display:flex;flex-wrap:wrap;gap:8px}
+#detail .tm-panel__head {justify-content:space-between}
+#detail {container-type:inline-size}
+#detail .detail-body {display:flex;flex-direction:column;gap:16px;padding:18px}
+#detail .detail-body>p {margin:0}
+#detail .detail-body>* {min-width:0}
+#detail .identity-heading {justify-content:space-between;align-items:flex-start}
+#detail-name {margin:0;font:600 20px/1.35 var(--tm-font-ui);overflow-wrap:anywhere;min-width:0}
+.identity-links {font:12px var(--tm-font-mono);margin-top:5px;color:var(--tm-text-2)}
+.tag-editor {margin-top:12px;font:13px var(--tm-font-mono)}
+.tag-editor .tm-label {margin-right:4px}
+.chip {display:inline-flex;align-items:center;gap:6px;border:1px solid var(--tm-line-3);border-radius:4px;background:var(--tm-surface-alt);padding:3px 7px;font:12px var(--tm-font-mono);color:var(--tm-text-2)}
+.chip.test-tag {color:var(--tm-warning);border-color:var(--tm-warning);background:color-mix(in srgb,var(--tm-warning) 10%,var(--tm-surface))}
+.chip button {background:none;border:0;color:inherit;font:inherit;cursor:pointer;padding:0 2px}
+.chip button:hover {color:var(--tm-text);text-decoration:underline}
+.tag-add {border-style:dashed}
+.tag-form {min-width:0;flex-basis:100%}
+.tag-form input {width:12ch;flex:1;min-width:9ch;max-width:22ch}
+.tag-feedback:empty,.card-tags:empty,#actions:empty,#general-fields:empty {display:none}
+.tag-feedback {color:var(--tm-danger)}
+.card-tags {margin-top:8px}
+.card-tags .duration {margin-left:auto}
+.detail-card,.metadata-cell {border:1px solid var(--tm-line-3);border-radius:6px;background:var(--tm-inset);padding:12px}
+.detail-section-head {justify-content:space-between}
+.detail-alerts {display:grid;gap:8px}
+.alert-banner,.wake-wait {border-color:var(--tm-warning);background:color-mix(in srgb,var(--tm-warning) 7%,var(--tm-inset))}
+.wake-ready {border-color:var(--tm-accent);background:color-mix(in srgb,var(--tm-accent) 7%,var(--tm-inset))}
+.wake-banner strong,.alert-banner strong {font:600 13px var(--tm-font-mono);text-transform:uppercase;color:var(--tm-warning)}
+.wake-ready strong {color:var(--tm-accent)}
+.wake-banner p,.alert-banner p {margin:10px 0 0;overflow-wrap:anywhere}
+.wake-error {font:13px/1.5 var(--tm-font-mono);color:var(--tm-text)}
+.wake-banner>.stamp {margin-top:10px}
+#memo-actions,#run-command,#identifiers,#step-events {margin:0}
+#memo-title {margin:12px 0;line-height:1.55;font-size:15px;overflow-wrap:anywhere}
+.memo-path {background:var(--tm-canvas);border:1px solid var(--tm-line-3);border-radius:4px;padding:6px 8px;flex-wrap:nowrap}
+.memo-path code {min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:12px var(--tm-font-mono);color:var(--tm-text-2)}
+#memo-status:not(:empty) {display:block;margin-top:8px}
+.metadata-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#detail .metadata-cell dd {margin:5px 0 0;font-size:13px}
+#detail .metadata-cell dt {color:var(--tm-text-3)}
+#detail .metadata-cell {padding:10px}
+#command-text {margin-top:6px;border:1px solid var(--tm-line-3);border-radius:6px}
+#identifiers summary {margin:0;font:600 12px var(--tm-font-mono)}
+#identifiers[open] summary {margin-bottom:12px}
+.state {border-radius:4px;background:color-mix(in srgb,currentColor 8%,var(--tm-surface))}
+#detail-state {font-size:13px;padding:5px 9px}
+@media(max-width:899px) {
+  .metadata-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+@container (max-width:460px) {
+  .metadata-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+}

@@ -12,7 +12,7 @@ pub type CodexAdapter = Agent;
 pub type AntigravityAdapter = Agent;
 impl AgentAdapter for Agent {
     fn detect_account(&self, pid: u32, env: &Environment) -> Result<Option<String>> {
-        if let Some(id) = env.get("A2_ACCOUNT") {
+        if let Some(id) = env.get("A2_ACCOUNT").filter(|id| !id.trim().is_empty()) {
             return Ok(Some(id.clone()));
         }
         let data = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
@@ -23,7 +23,7 @@ impl AgentAdapter for Agent {
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| v.to_owned())
         };
-        if let Some(account) = var("A2_ACCOUNT") {
+        if let Some(account) = var("A2_ACCOUNT").filter(|id| !id.trim().is_empty()) {
             return Ok(Some(account));
         }
         let home = std::env::home_dir().ok_or(Error::Invalid("home"))?;
@@ -32,7 +32,11 @@ impl AgentAdapter for Agent {
                 var("CLAUDE_CONFIG_DIR")
                     .map(|d| std::path::PathBuf::from(d).join(".claude.json"))
                     .unwrap_or(home.join(".claude.json")),
-                vec!["/oauthAccount/emailAddress", "/oauthAccount/accountUuid"],
+                vec![
+                    "/oauthAccount/organizationUuid",
+                    "/oauthAccount/emailAddress",
+                    "/oauthAccount/accountUuid",
+                ],
             ),
             AgentType::Codex => (
                 var("CODEX_HOME")
@@ -41,13 +45,17 @@ impl AgentAdapter for Agent {
                     .join("auth.json"),
                 vec!["/tokens/account_id"],
             ),
-            _ => (home.join(".gemini/google_accounts.json"), vec!["/active"]),
+            AgentType::Gemini => (home.join(".gemini/google_accounts.json"), vec!["/active"]),
+            AgentType::Antigravity => return Ok(None),
         };
         let v: Value =
             serde_json::from_slice(&fs::read(file).unwrap_or_default()).unwrap_or_default();
-        Ok(fields
-            .iter()
-            .find_map(|k| v.pointer(k)?.as_str().map(String::from)))
+        Ok(fields.iter().find_map(|k| {
+            v.pointer(k)?
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .map(String::from)
+        }))
     }
     fn reset_command(&self) -> &str {
         if self.0 == AgentType::Codex {
@@ -90,6 +98,52 @@ fn field<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
     v.get(k)
         .or_else(|| v.as_object()?.values().find_map(|v| field(v, k)))
 }
+fn agent_type(name: &str) -> Option<AgentType> {
+    match name.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude_code" => Some(AgentType::ClaudeCode),
+        "codex" => Some(AgentType::Codex),
+        "gemini" | "gemini-cli" | "gemini_cli" => Some(AgentType::Gemini),
+        "antigravity" => Some(AgentType::Antigravity),
+        _ => None,
+    }
+}
+
+fn process_agent(program: &str) -> Option<AgentType> {
+    let program = program.rsplit('/').next()?.trim().trim_end_matches(".js");
+    agent_type(program).or_else(|| {
+        for name in ["codex", "claude", "gemini", "antigravity"] {
+            if program
+                .strip_prefix(name)
+                .is_some_and(|suffix| suffix.starts_with('-'))
+            {
+                return agent_type(name);
+            }
+        }
+        None
+    })
+}
+
+fn proc_agent(pid: u32) -> Option<AgentType> {
+    let cmdline = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    cmdline
+        .split(|b| *b == 0)
+        .take(2)
+        .find_map(|arg| process_agent(&String::from_utf8_lossy(arg)))
+}
+
+async fn herdr_agent(target: &str) -> Result<Option<AgentType>> {
+    let Ok(data) = call("herdr", &["agent", "get", target]).await else {
+        return Ok(None);
+    };
+    let value: Value = serde_json::from_str(&data).map_err(err)?;
+    let Some(name) = value.pointer("/result/agent/agent").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    agent_type(name)
+        .map(Some)
+        .ok_or(Error::Invalid("unsupported Herdr agent type"))
+}
+
 impl Terminal {
     pub fn new(name: &str) -> Result<Self> {
         match name {
@@ -147,25 +201,33 @@ impl Terminal {
 impl ConsoleDriver for Terminal {
     async fn detect_current(&self) -> Result<ConsoleRef> {
         let target = env::var(if self.0 { "HERDR_PANE_ID" } else { "TMUX_PANE" }).map_err(err)?;
+        let explicit = env::var("A2_AGENT")
+            .ok()
+            .map(|name| agent_type(&name).ok_or(Error::Invalid("unknown A2_AGENT")))
+            .transpose()?;
+        let registered = if self.0 {
+            herdr_agent(&target).await?
+        } else {
+            None
+        };
+        if let (Some(explicit), Some(registered)) = (explicit, registered)
+            && explicit != registered
+        {
+            return Err(Error::Invalid(
+                "A2_AGENT does not match the Herdr agent in this pane",
+            ));
+        }
+        let known = registered.or(explicit);
         let mut c = ConsoleRef {
             target,
             driver: if self.0 { "herdr" } else { "tmux" }.into(),
-            agent: AgentType::Codex,
+            agent: known.unwrap_or(AgentType::Codex),
             account_id: String::new(),
         };
-        let pid = self.foreground_pid(&c).await.unwrap_or(std::process::id());
-        let name = env::var("A2_AGENT").unwrap_or_else(|_| {
-            fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default()
-        });
-        c.agent = if name.contains("claude") || env::var_os("CLAUDECODE").is_some() {
-            AgentType::ClaudeCode
-        } else if name.contains("gemini") {
-            AgentType::Gemini
-        } else if name.contains("antigravity") {
-            AgentType::Antigravity
-        } else {
-            AgentType::Codex
-        };
+        let pid = self.foreground_pid(&c).await?;
+        c.agent = known.or_else(|| proc_agent(pid)).ok_or(Error::Invalid(
+            "cannot identify the agent in this pane; set A2_AGENT",
+        ))?;
         c.account_id = Agent(c.agent)
             .detect_account(pid, &env::vars().collect())?
             .unwrap_or_default();
@@ -177,6 +239,22 @@ impl ConsoleDriver for Terminal {
                 &call("herdr", &["pane", "process-info", "--pane", &c.target]).await?,
             )
             .map_err(err)?;
+            if let Some(pid) = field(&v, "foreground_processes")
+                .and_then(Value::as_array)
+                .and_then(|processes| {
+                    processes.iter().find(|p| {
+                        p["name"].as_str().and_then(process_agent) == Some(c.agent)
+                            || p["argv"].as_array().is_some_and(|argv| {
+                                argv.iter().take(2).any(|arg| {
+                                    arg.as_str().and_then(process_agent) == Some(c.agent)
+                                })
+                            })
+                    })
+                })
+                .and_then(|p| p["pid"].as_u64())
+            {
+                return Ok(pid as u32);
+            }
             return ["foreground_process_group_id", "foreground_pid", "pid"]
                 .iter()
                 .find_map(|k| field(&v, k)?.as_u64())
@@ -195,6 +273,11 @@ impl ConsoleDriver for Terminal {
     }
     async fn is_alive(&self, c: &ConsoleRef) -> Result<bool> {
         let pid = self.foreground_pid(c).await?;
+        if self.0
+            && let Some(agent) = herdr_agent(&c.target).await?
+        {
+            return Ok(agent == c.agent && fs::metadata(format!("/proc/{pid}")).is_ok());
+        }
         let name = match c.agent {
             AgentType::ClaudeCode => "claude",
             AgentType::Codex => "codex",
@@ -244,12 +327,18 @@ impl ConsoleDriver for Terminal {
     async fn send_text(&self, c: &ConsoleRef, text: &str, submit: bool) -> Result<()> {
         if self.0 {
             call("herdr", &["pane", "send-text", &c.target, text]).await?;
-            if submit {
-                call("herdr", &["pane", "send-keys", &c.target, "Enter"]).await?;
-            }
         } else {
             call("tmux", &["send-keys", "-t", &c.target, "-l", text]).await?;
-            if submit {
+        }
+        if submit {
+            // Codex can consume an immediate Enter as a newline in its paste burst.
+            // Leave time for the composer to finish processing the literal text.
+            if c.agent == AgentType::Codex {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            if self.0 {
+                call("herdr", &["pane", "send-keys", &c.target, "Enter"]).await?;
+            } else {
                 call("tmux", &["send-keys", "-t", &c.target, "Enter"]).await?;
             }
         }

@@ -41,7 +41,7 @@ async fn free_name(db: &mut SqliteConnection, name: &str) -> Result<String> {
 pub async fn migrate(pool: &SqlitePool) -> Result<()> {
     let mut tx = pool.begin().await?;
     let version: i64 = scalar("PRAGMA user_version").fetch_one(&mut *tx).await?;
-    ensure!(version <= 2, "unsupported database version {version}");
+    ensure!(version <= 3, "unsupported database version {version}");
     if version == 1 {
         sqlx::raw_sql("
         ALTER TABLE sessions RENAME COLUMN compute_node_id TO node_id;
@@ -83,17 +83,32 @@ pub async fn migrate(pool: &SqlitePool) -> Result<()> {
     q("CREATE INDEX IF NOT EXISTS commands_by_run ON commands(run_id)")
         .execute(&mut *tx)
         .await?;
-    // A session-wide override preserves each original run flag on undo.
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS test_sessions(
-        session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
-        CREATE VIEW IF NOT EXISTS classified_runs AS
-        SELECT r.rowid AS run_order, r.*, t.session_id IS NOT NULL AS session_test,
-          (t.session_id IS NOT NULL OR coalesce(json_extract(r.spec,'$.is_test'),0)) AS is_test
-        FROM runs r LEFT JOIN test_sessions t ON t.session_id=r.session_id;",
-    )
-    .execute(&mut *tx)
-    .await?;
+    if version < 3 {
+        sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS test_sessions(
+                session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
+            CREATE TABLE session_tags(
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL, PRIMARY KEY(session_id,tag));
+            CREATE TABLE run_tags(
+                run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL, PRIMARY KEY(run_id,tag));
+            INSERT INTO session_tags SELECT session_id,'test' FROM test_sessions;
+            INSERT INTO run_tags SELECT id,'test' FROM runs WHERE json_extract(spec,'$.is_test')=1;
+            DROP VIEW IF EXISTS classified_runs;
+            DROP TABLE test_sessions;
+            CREATE INDEX session_tags_by_tag ON session_tags(tag,session_id);
+            CREATE INDEX run_tags_by_tag ON run_tags(tag,run_id);
+            CREATE VIEW classified_runs AS
+            SELECT r.rowid AS run_order,r.*,
+                EXISTS(SELECT 1 FROM session_tags WHERE session_id=r.session_id AND tag='test') AS session_test,
+                EXISTS(SELECT 1 FROM run_tags WHERE run_id=r.id AND tag='test')
+                    OR EXISTS(SELECT 1 FROM session_tags WHERE session_id=r.session_id AND tag='test') AS is_test,
+                (SELECT json_group_array(tag) FROM (SELECT tag FROM run_tags WHERE run_id=r.id ORDER BY tag)) AS tags
+            FROM runs r;
+            PRAGMA user_version=3;",
+        ).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -101,6 +116,10 @@ pub async fn migrate(pool: &SqlitePool) -> Result<()> {
 pub async fn resolve(db: &mut SqliteConnection, kind: &str, key: &str) -> Result<String> {
     let (table, name) = match kind {
         "runs" => ("runs", "name"),
+        "targets" => (
+            "(SELECT id, name FROM runs UNION ALL SELECT id, name FROM sessions)",
+            "name",
+        ),
         "wakes" => (
             "(SELECT id, name FROM runs UNION ALL SELECT id, NULL FROM wakes)",
             "name",
@@ -170,6 +189,17 @@ pub async fn insert(db: &mut SqliteConnection, s: &RunSpec) -> Result<()> {
             .await?;
     }
     let sid = session.id.to_string();
+    run.tags = s.normalized_tags()?;
+    let session_test: bool =
+        scalar("SELECT EXISTS(SELECT 1 FROM session_tags WHERE session_id=? AND tag='test')")
+            .bind(&sid)
+            .fetch_one(&mut *db)
+            .await?;
+    if session_test && !run.tags.iter().any(|tag| tag == "test") {
+        run.tags.push("test".into());
+        run.tags.sort();
+    }
+    run.is_test = run.tags.iter().any(|tag| tag == "test");
     // Multiple outstanding steps are safe only under the same node FIFO.
     let conflict: bool = scalar(
         "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=?1
@@ -199,7 +229,14 @@ pub async fn insert(db: &mut SqliteConnection, s: &RunSpec) -> Result<()> {
     q("INSERT INTO runs(id,session_id,compute_node_id,agent_node_id,state,spec,account_id,name,step,memo_path,memo_title,memo_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(s.id.to_string()).bind(sid).bind(&node).bind(&node).bind(if run.queue.is_some() {"QUEUED"} else {"SUBMITTED"}).bind(encode(&run)?)
         .bind(s.console.as_ref().map(|c|&c.account_id)).bind(name).bind(step)
-        .bind(s.memo_path.to_string_lossy().as_ref()).bind(&s.memo_title).bind(&s.memo_sha256).execute(db).await?;
+        .bind(s.memo_path.to_string_lossy().as_ref()).bind(&s.memo_title).bind(&s.memo_sha256).execute(&mut *db).await?;
+    for tag in &run.tags {
+        q("INSERT INTO run_tags(run_id,tag) VALUES(?,?)")
+            .bind(s.id.to_string())
+            .bind(tag)
+            .execute(&mut *db)
+            .await?;
+    }
     Ok(())
 }
 
@@ -214,36 +251,85 @@ pub async fn submit(State(h): State<Hub>, Json(event): Json<Event>) -> Api {
         .fetch_one(&h.db)
         .await?;
     let run: RunSpec = parse(&spec)?;
-    Ok(Json(
-        json!({"session_id":run.session.id,"session_name":run.session.name,"run_name":run.run_name}),
-    ))
+    let mut db = h.db.acquire().await?;
+    let mut data = tag_status(&mut db, "runs", &run.id.to_string()).await?;
+    data["session_id"] = json!(run.session.id);
+    data["session_name"] = json!(run.session.name);
+    data["run_name"] = json!(run.run_name);
+    Ok(Json(data))
+}
+
+async fn tag_status(db: &mut SqliteConnection, kind: &str, id: &str) -> Result<V> {
+    let sql = if kind == "sessions" {
+        "SELECT json_object('id',id,'tags',json((SELECT json_group_array(tag) FROM
+          (SELECT tag FROM session_tags WHERE session_id=s.id ORDER BY tag))),
+          'is_test',json(iif(EXISTS(SELECT 1 FROM session_tags WHERE session_id=s.id AND tag='test'),'true','false')))
+          FROM sessions s WHERE id=?"
+    } else {
+        "SELECT json_object('id',id,'tags',json(tags),'is_test',json(iif(is_test,'true','false')))
+          FROM classified_runs WHERE id=?"
+    };
+    Ok(parse(
+        &scalar::<_, String>(sql).bind(id).fetch_one(db).await?,
+    )?)
+}
+
+pub async fn change_tag(
+    db: &mut SqliteConnection,
+    kind: &str,
+    key: &str,
+    tag: &str,
+    add: bool,
+) -> Result<V> {
+    ensure!(
+        matches!(kind, "sessions" | "runs" | "targets"),
+        "unknown tag target"
+    );
+    let tag = normalize_tag(tag)?;
+    let id = resolve(db, kind, key).await?;
+    let session = if kind == "targets" {
+        scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?)")
+            .bind(&id)
+            .fetch_one(&mut *db)
+            .await?
+    } else {
+        kind == "sessions"
+    };
+    let (table, column) = if session {
+        ("session_tags", "session_id")
+    } else {
+        ("run_tags", "run_id")
+    };
+    let sql = if add {
+        format!("INSERT OR IGNORE INTO {table}({column},tag) VALUES(?,?)")
+    } else {
+        format!("DELETE FROM {table} WHERE {column}=? AND tag=?")
+    };
+    q(&sql).bind(&id).bind(&tag).execute(&mut *db).await?;
+    let kind = if session { "sessions" } else { "runs" };
+    let data = tag_status(db, kind, &id).await?;
+    if !session {
+        q("UPDATE runs SET spec=json_set(spec,'$.tags',json(?),'$.is_test',json(?)) WHERE id=?")
+            .bind(encode(&data["tags"])?)
+            .bind(
+                if data["tags"].as_array().unwrap().iter().any(|v| v == "test") {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
+            .bind(&id)
+            .execute(db)
+            .await?;
+    }
+    Ok(data)
 }
 
 pub async fn classify(db: &mut SqliteConnection, kind: &str, key: &str, body: &V) -> Result<V> {
     let test = body["is_test"]
         .as_bool()
         .context("is_test must be boolean")?;
-    let id = resolve(db, kind, key).await?;
-    if kind == "sessions" {
-        let sql = if test {
-            "INSERT OR IGNORE INTO test_sessions(session_id) VALUES(?)"
-        } else {
-            "DELETE FROM test_sessions WHERE session_id=?"
-        };
-        q(sql).bind(&id).execute(db).await?;
-    } else {
-        let result = q("UPDATE runs SET spec=json_set(spec,'$.is_test',json(?))
-            WHERE id=? AND session_id NOT IN (SELECT session_id FROM test_sessions)")
-        .bind(test.to_string())
-        .bind(&id)
-        .execute(db)
-        .await?;
-        ensure!(
-            result.rows_affected() == 1,
-            "remove the session test flag first"
-        );
-    }
-    Ok(json!({"id":id,"is_test":test}))
+    change_tag(db, kind, key, "test", test).await
 }
 
 pub async fn close(db: &mut SqliteConnection, key: &str) -> Result<V> {
@@ -264,8 +350,9 @@ pub const LIST:&str="WITH visible AS (
     FROM classified_runs r WHERE (?2 IS NULL OR r.session_id=?2) AND (?1 OR NOT r.is_test)
 )
 SELECT json_object('id',s.id,'name',s.name,'node_id',s.node_id,'hostname',n.hostname,'status',s.status,
-    'is_test',json(iif(min(v.is_test),'true','false')),
-    'session_test',json(iif(max(v.session_test),'true','false')),
+    'is_test',json(iif(EXISTS(SELECT 1 FROM session_tags WHERE session_id=s.id AND tag='test') OR coalesce(min(v.is_test),0),'true','false')),
+    'session_test',json(iif(EXISTS(SELECT 1 FROM session_tags WHERE session_id=s.id AND tag='test'),'true','false')),
+    'tags',json((SELECT json_group_array(tag) FROM (SELECT tag FROM session_tags WHERE session_id=s.id ORDER BY tag))),
     'activity',CASE WHEN s.status='CLOSED' THEN 'CLOSED' ELSE
       coalesce(max(CASE WHEN position=1 THEN CASE state WHEN 'DONE' THEN 'IDLE' ELSE state END END),'IDLE') END,
     'queue',max(CASE WHEN position=1 THEN v.queue END),
@@ -274,7 +361,7 @@ SELECT json_object('id',s.id,'name',s.name,'node_id',s.node_id,'hostname',n.host
     'created_at',s.created_at,'closed_at',s.closed_at,'run_count',count(v.id),
     'memo_title',max(CASE WHEN position=1 THEN v.memo_title END))
 FROM sessions s JOIN nodes n ON s.node_id=n.id LEFT JOIN visible v ON v.session_id=s.id
-WHERE (?2 IS NULL OR s.id=?2)
+WHERE (?2 IS NULL OR s.id=?2) AND (?3 IS NULL OR EXISTS(SELECT 1 FROM session_tags WHERE session_id=s.id AND tag=?3))
 GROUP BY s.id HAVING ?1 OR count(v.id)>0 ORDER BY s.updated_at DESC,s.rowid DESC";
 
 pub fn include_tests(p: &Params) -> Result<bool> {
@@ -292,17 +379,12 @@ pub async fn show(State(h): State<Hub>, Path(key): Path<String>, Query(p): Query
         &scalar::<_, String>(LIST)
             .bind(tests)
             .bind(&id)
+            .bind(None::<String>)
             .fetch_one(&mut *db)
             .await?,
     )?;
-    let name = data["name"].as_str().unwrap();
-    if let Ok(template) = env::var("A2_DASHBOARD_URL")
-        && template.contains("{session}")
-        && let Ok(url) = reqwest::Url::parse(&template.replace("{session}", name))
-        && matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-    {
-        data["dashboard_url"] = json!(url.as_str());
+    if let Some(url) = data["name"].as_str().and_then(dashboard_url) {
+        data["dashboard_url"] = json!(url);
     }
     let rows = scalar::<_, String>(RUNS_SQL)
         .bind(None::<String>)
@@ -310,6 +392,7 @@ pub async fn show(State(h): State<Hub>, Path(key): Path<String>, Query(p): Query
         .bind(&id)
         .bind(-1)
         .bind(tests)
+        .bind(None::<String>)
         .fetch_all(&mut *db)
         .await?;
     data["runs"] = V::Array(
@@ -318,6 +401,9 @@ pub async fn show(State(h): State<Hub>, Path(key): Path<String>, Query(p): Query
             .map(|v| parse(&v))
             .collect::<serde_json::Result<_>>()?,
     );
+    for row in data["runs"].as_array_mut().unwrap() {
+        decorate_row(&h, row);
+    }
     let timeline=scalar::<_,String>("SELECT item FROM (
         SELECT json_object('kind','ALERT','at',e.created_at/1000,'code',json_extract(e.payload_json,'$.report.code'),
         'summary',json_extract(e.payload_json,'$.report.summary'),'run_id',e.run_id) AS item,e.created_at AS t
@@ -338,6 +424,63 @@ pub async fn show(State(h): State<Hub>, Path(key): Path<String>, Query(p): Query
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn migrate_v2_test_flags_to_tags_once() -> Result<()> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO nodes(id,hostname,status) VALUES('node','lab','APPROVED');
+            INSERT INTO sessions(id,name,node_id) VALUES('s1','trial','node'),('s2','other','node');
+            INSERT INTO runs(id,session_id,compute_node_id,name,step,state,spec) VALUES
+              ('r1','s1','node','first',1,'DONE','{"is_test":true}'),
+              ('r2','s1','node','second',2,'DONE','{"is_test":false}'),
+              ('r3','s2','node','third',1,'DONE','{}');
+            CREATE TABLE test_sessions(session_id TEXT PRIMARY KEY REFERENCES sessions(id));
+            INSERT INTO test_sessions VALUES('s2');
+            CREATE VIEW classified_runs AS SELECT * FROM runs;
+        "#,
+        )
+        .execute(&pool)
+        .await?;
+        migrate(&pool).await?;
+        {
+            let mut db = pool.acquire().await?;
+            assert_eq!(
+                tag_status(&mut db, "runs", "r1").await?["tags"],
+                json!(["test"])
+            );
+            assert_eq!(tag_status(&mut db, "runs", "r3").await?["is_test"], true);
+            assert_eq!(
+                tag_status(&mut db, "sessions", "s2").await?["tags"],
+                json!(["test"])
+            );
+            let visible = scalar::<_, String>(RUNS_SQL)
+                .bind(None::<String>)
+                .bind(None::<String>)
+                .bind(None::<String>)
+                .bind(-1)
+                .bind(false)
+                .bind(None::<String>)
+                .fetch_all(&mut *db)
+                .await?;
+            assert_eq!(visible.len(), 1);
+            assert_eq!(parse::<V>(&visible[0])?["run_id"], "r2");
+            change_tag(&mut db, "runs", "r1", "test", false).await?;
+            change_tag(&mut db, "sessions", "s2", "test", false).await?;
+        }
+        migrate(&pool).await?;
+        let mut db = pool.acquire().await?;
+        assert_eq!(tag_status(&mut db, "runs", "r1").await?["tags"], json!([]));
+        assert_eq!(tag_status(&mut db, "runs", "r3").await?["is_test"], false);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn legacy_sessions_keep_history_and_resolve_unambiguous_names() -> Result<()> {

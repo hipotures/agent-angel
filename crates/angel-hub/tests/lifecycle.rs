@@ -13,6 +13,7 @@ fn sample() -> RunSpec {
         memo_title: String::new(),
         memo_sha256: String::new(),
         is_test: false,
+        tags: vec![],
         id: RunId::random(),
         session: Session {
             id: SessionId::random(),
@@ -205,6 +206,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
                         .map(|i| {
                             json!({
                                 "id":format!("profile-{i}"),
+                                "display_name":format!("Profile {i}"),
                                 "account":{"provider_id":format!("account-{i}")}
                             })
                         })
@@ -364,6 +366,11 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .json::<Vec<Value>>()
         .await?;
     assert_eq!(wakes.len(), 20);
+    assert!(wakes.iter().all(|w| {
+        w["account_name"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Profile "))
+    }));
     assert_eq!(wakes.iter().filter(|w| w["state"] == "WAKING").count(), 4);
     let list = client
         .get(format!("{api}/runs"))
@@ -403,6 +410,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     spec.run_name = Some("baseline".into());
     spec.memo_title = "Check baseline".into();
     spec.memo_sha256 = "b".repeat(64);
+    spec.tags = vec!["  Baseline ".into(), "GPU".into(), "gpu".into()];
     let submit = |s: RunSpec| Event {
         node_id: s.agent_node_id,
         event_id: EventId::random(),
@@ -489,6 +497,9 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .error_for_status()?
         .json::<Value>()
         .await?;
+    assert_eq!(first["tags"], json!(["baseline", "gpu"]));
+    assert_eq!(first["is_test"], false);
+    assert_eq!(second["tags"], json!(["baseline", "gpu", "test"]));
     assert_eq!(first["session_id"], second["session_id"]);
     assert_eq!(second["run_name"], "#2");
     let show = |tests: bool| client.get(format!("{api}/sessions/f3-search?include_tests={tests}"));
@@ -572,6 +583,63 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         assert_eq!(restored["run_count"], 1);
         assert_eq!(restored["runs"][0]["run_id"], spec.id.to_string());
     }
+    let run_prefix = spec.id.to_string();
+    let mutation = format!("{api}/targets/{}/tags", &run_prefix[..12]);
+    let response = client
+        .post(&mutation)
+        .json(&json!({"tag":" Verified_1 "}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(response["tags"], json!(["baseline", "gpu", "verified_1"]));
+    assert!(
+        client
+            .post(&mutation)
+            .json(&json!({"tag":"invalid tag"}))
+            .send()
+            .await?
+            .status()
+            .is_client_error()
+    );
+    let tagged = client
+        .get(format!("{api}/runs?tag=VERIFIED_1"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Vec<Value>>()
+        .await?;
+    assert_eq!(tagged.len(), 1);
+    assert_eq!(tagged[0]["run_id"], spec.id.to_string());
+    let removed = client
+        .delete(format!("{mutation}/verified_1"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(removed["tags"], json!(["baseline", "gpu"]));
+    client
+        .post(format!("{api}/sessions/f3-search/tags"))
+        .json(&json!({"tag":"research"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let tagged = client
+        .get(format!("{api}/sessions?tag=research"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Vec<Value>>()
+        .await?;
+    assert_eq!(tagged.len(), 1);
+    assert_eq!(tagged[0]["name"], "f3-search");
+    client
+        .delete(format!("{api}/sessions/f3-search/tags/research"))
+        .send()
+        .await?
+        .error_for_status()?;
     let resumed = client
         .get(format!("{api}/runs/{}", next.id))
         .send()
@@ -588,6 +656,56 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             created_at_ms: 7000,
             payload: EventBody::Transition {
                 run_id: next.id,
+                event: RunEvent::Failed {
+                    reason: Failure::Sandbox,
+                },
+                exit_code: None,
+            },
+        })
+        .send()
+        .await?
+        .error_for_status()?;
+    client
+        .post(format!("{api}/sessions/f3-search/tags"))
+        .json(&json!({"tag":"test"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut inherited = next.clone();
+    inherited.id = RunId::random();
+    inherited.is_test = false;
+    inherited.tags = vec!["follow-up".into()];
+    inherited.no_wake = true;
+    inherited.reset_session = false;
+    let receipt = post_event(submit(inherited.clone()))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(receipt["tags"], json!(["follow-up", "test"]));
+    assert_eq!(receipt["is_test"], true);
+    client
+        .delete(format!("{api}/sessions/f3-search/tags/test"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let inherited_status = client
+        .get(format!("{api}/runs/{}", inherited.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(inherited_status["is_test"], true);
+    client
+        .post(format!("{api}/events"))
+        .json(&Event {
+            node_id: inherited.agent_node_id,
+            event_id: EventId::random(),
+            created_at_ms: 8000,
+            payload: EventBody::Transition {
+                run_id: inherited.id,
                 event: RunEvent::Failed {
                     reason: Failure::Sandbox,
                 },

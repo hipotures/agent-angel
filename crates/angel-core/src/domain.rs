@@ -188,6 +188,8 @@ pub struct RunSpec {
     pub memo_sha256: String,
     #[serde(default)]
     pub is_test: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub id: RunId,
     pub session: Session,
     pub agent_node_id: NodeId,
@@ -208,8 +210,38 @@ pub fn valid_session_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
+/// Normalize operator-supplied tags before storage.
+pub fn normalize_tag(tag: &str) -> Result<String> {
+    let tag = tag.trim().to_ascii_lowercase();
+    if !(1..=32).contains(&tag.len())
+        || !tag
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+    {
+        return Err(Error::Invalid(
+            "tag must contain 1-32 ASCII letters, digits, - or _",
+        ));
+    }
+    Ok(tag)
+}
+
 impl RunSpec {
+    pub fn normalized_tags(&self) -> Result<Vec<String>> {
+        let mut tags = self
+            .tags
+            .iter()
+            .map(|tag| normalize_tag(tag))
+            .collect::<Result<Vec<_>>>()?;
+        if self.is_test {
+            tags.push("test".into());
+        }
+        tags.sort();
+        tags.dedup();
+        Ok(tags)
+    }
+
     pub fn validate(&self) -> Result<()> {
+        self.normalized_tags()?;
         if self
             .queue
             .as_deref()

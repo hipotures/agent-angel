@@ -3,11 +3,13 @@ use serde_json::Value;
 pub struct HttpJsonQuotaProvider {
     url: String,
     client: reqwest::Client,
+    names: std::sync::RwLock<std::collections::HashMap<String, String>>,
 }
 impl HttpJsonQuotaProvider {
     pub fn new(url: String) -> Self {
         Self {
             url,
+            names: Default::default(),
             client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(5))
                 .build()
@@ -52,7 +54,7 @@ impl HttpJsonQuotaProvider {
         if response.error_for_status_ref().is_err() {
             // Exclude credentials and query parameters from persisted diagnostics.
             return Err(Error::Driver(format!(
-                "{} ({})",
+                "HTTP {} ({})",
                 response.status(),
                 response.url().path()
             )));
@@ -95,6 +97,9 @@ fn resolve_profile<'a>(profiles: &'a Value, account: &str) -> Result<&'a str> {
 
 #[async_trait::async_trait]
 impl QuotaProvider for HttpJsonQuotaProvider {
+    fn account_name(&self, account: &str) -> Option<String> {
+        self.names.read().unwrap().get(account).cloned()
+    }
     async fn check(&self, account: &str) -> Result<QuotaDecision> {
         if account.trim().is_empty() {
             return Err(Error::Invalid("missing quota account ID"));
@@ -104,7 +109,18 @@ impl QuotaProvider for HttpJsonQuotaProvider {
         let profiles;
         let id = if let Some(base) = self.url.strip_suffix("/api/v1/profiles/{id}/limits") {
             profiles = self.get_json(&format!("{base}/api/v1/profiles")).await?;
-            resolve_profile(&profiles, account)?
+            let id = resolve_profile(&profiles, account)?;
+            if let Some(name) = profiles
+                .as_array()
+                .and_then(|items| items.iter().find(|p| p["id"] == id))
+                .and_then(|p| p["display_name"].as_str().or_else(|| p["name"].as_str()))
+                .filter(|name| !name.trim().is_empty())
+            {
+                let mut names = self.names.write().unwrap();
+                names.insert(account.to_owned(), name.to_owned());
+                names.insert(id.to_owned(), name.to_owned());
+            }
+            id
         } else {
             account
         };

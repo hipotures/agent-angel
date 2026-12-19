@@ -83,6 +83,9 @@ pub struct QuotaDecision {
 #[async_trait]
 pub trait QuotaProvider: Send + Sync {
     async fn check(&self, account_id: &str) -> Result<QuotaDecision>;
+    fn account_name(&self, _account_id: &str) -> Option<String> {
+        None
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

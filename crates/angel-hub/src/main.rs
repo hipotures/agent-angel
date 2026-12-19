@@ -94,6 +94,10 @@ async fn main() -> Result<()> {
         .route(EVENTS, post(event))
         .route("/api/v1/{collection}", get(list))
         .route("/api/v1/{collection}/{id}/{action}", post(control))
+        .route(
+            "/api/v1/{collection}/{id}/tags/{tag}",
+            axum::routing::delete(remove_tag),
+        )
         .route("/api/v1/runs/{id}", get(run))
         .route("/api/v1/memos/{id}", get(memo::show))
         .route(DRAINS, post(drain))
@@ -211,7 +215,8 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
                 'session_name',s.name,'run_name',r.name,'hostname',n.hostname,'memo_title',r.memo_title,
                 'created_at',w.created_at,'state',w.state,'attempts',w.attempts,'event_type',w.event_type,
                 'last_error',w.last_error,'next_attempt_at',w.next_attempt_at,
-                'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')))
+                'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),
+                'tags',json(r.tags),'session_id',r.session_id,'node_id',r.compute_node_id,'step',r.step)
              FROM wakes w LEFT JOIN classified_runs r ON r.id=w.run_id
              LEFT JOIN sessions s ON s.id=r.session_id LEFT JOIN nodes n ON n.id=r.compute_node_id
              WHERE ?1 OR NOT r.is_test
@@ -247,6 +252,9 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
     if name == "sessions" {
         query = query.bind(None::<String>);
     }
+    if matches!(name.as_str(), "runs" | "sessions") {
+        query = query.bind(p.get("tag").map(|tag| normalize_tag(tag)).transpose()?);
+    }
     let rows = query.fetch_all(&mut *db).await?;
     let mut rows = rows
         .iter()
@@ -262,23 +270,63 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
             );
         }
     }
+    for row in &mut rows {
+        decorate_row(&h, row);
+    }
     Ok(Json(V::Array(rows)))
 }
 const RUNS_SQL: &str = "SELECT json_object(
     'run_id',r.id,'run_name',r.name,'step',r.step,'session_name',s.name,'session_id',r.session_id,
     'memo_title',r.memo_title,'memo_path',r.memo_path,'memo_sha256',r.memo_sha256,
-    'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),
+    'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),'tags',json(r.tags),
     'node_id',r.compute_node_id,'hostname',n.hostname,'state',r.state,'account_id',r.account_id,
     'queue',json_extract(r.spec,'$.queue'),
     'stop_reason',(SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='STOP' ORDER BY rowid DESC LIMIT 1),
+    'pause_reason',CASE WHEN r.pause_requested OR r.state='PAUSED' THEN (SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='PAUSE' ORDER BY rowid DESC LIMIT 1) END,
+    'alert',json(CASE WHEN r.state IN ('RUNNING','PAUSED') THEN (SELECT json_extract(payload_json,'$.report') FROM events WHERE run_id=r.id AND kind='ALERT' ORDER BY rowid DESC LIMIT 1) END),
     'exit_code',r.exit_code,'fail_reason',r.fail_reason,'created_at',r.created_at,
     'started_at',r.started_at,'finished_at',r.finished_at,
     'pause_requested',json(iif(r.pause_requested,'true','false')),
     'stop_requested',json(iif(r.stop_requested,'true','false')),
-    'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1))
+    'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1),
+    'wake_id',(SELECT id FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1),
+    'wakes',json((SELECT json_group_array(json_object('id',id,'run_id',run_id,'account_id',account_id,'state',state,
+       'event_type',event_type,'attempts',attempts,'last_error',last_error,'next_attempt_at',next_attempt_at))
+       FROM wakes WHERE run_id=r.id AND state!='ACKED')))
     FROM classified_runs r JOIN nodes n ON n.id=r.compute_node_id JOIN sessions s ON s.id=r.session_id
     WHERE (?1 IS NULL OR r.id=?1) AND (?2 IS NULL OR n.id=?2) AND (?3 IS NULL OR r.session_id=?3)
-    AND (?5 OR NOT r.is_test) ORDER BY r.run_order DESC LIMIT ?4";
+    AND (?5 OR NOT r.is_test) AND (?6 IS NULL OR (?6='test' AND r.is_test) OR EXISTS(SELECT 1 FROM run_tags WHERE run_id=r.id AND tag=?6)) ORDER BY r.run_order DESC LIMIT ?4";
+fn dashboard_url(name: &str) -> Option<String> {
+    let template = env::var("A2_DASHBOARD_URL").ok()?;
+    if !template.contains("{session}") {
+        return None;
+    }
+    let url = reqwest::Url::parse(&template.replace("{session}", name)).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| url.to_string())
+}
+
+fn decorate_row(h: &Hub, row: &mut V) {
+    if let Some(name) = row["session_name"].as_str().and_then(dashboard_url) {
+        row["dashboard_url"] = json!(name);
+    }
+    if let Some(name) = row["account_id"]
+        .as_str()
+        .and_then(|id| h.quota.account_name(id))
+    {
+        row["account_name"] = json!(name);
+    }
+    if let Some(wakes) = row["wakes"].as_array_mut() {
+        for wake in wakes {
+            if let Some(name) = wake["account_id"]
+                .as_str()
+                .and_then(|id| h.quota.account_name(id))
+            {
+                wake["account_name"] = json!(name);
+            }
+        }
+    }
+}
+
 async fn run(h: State<Hub>, Path(id): Path<String>) -> Result<Response, ErrApi> {
     let Json(v) = list(
         h.clone(),
@@ -311,6 +359,10 @@ async fn control(
     let value = match kind.as_str() {
         "sessions" | "runs" if act == "test" => {
             sessions::classify(&mut tx, &kind, &id, &body).await?
+        }
+        "sessions" | "runs" | "targets" if act == "tags" => {
+            let tag = body["tag"].as_str().context("missing tag")?;
+            sessions::change_tag(&mut tx, &kind, &id, tag, true).await?
         }
         "wakes" => queue::control(&mut tx, &id, &act, &body).await?,
         "sessions" if act == "close" => sessions::close(&mut tx, &id).await?,
@@ -397,6 +449,15 @@ async fn control(
     };
     tx.commit().await?;
     Ok(Json(value))
+}
+async fn remove_tag(
+    State(h): State<Hub>,
+    Path((kind, id, tag)): Path<(String, String, String)>,
+) -> Api {
+    let mut tx = h.db.begin().await?;
+    let result = sessions::change_tag(&mut tx, &kind, &id, &tag, false).await?;
+    tx.commit().await?;
+    Ok(Json(result))
 }
 async fn drain(State(h): State<Hub>, Json(req): Json<DrainRequest>) -> Api {
     let value = json!(req.scope);

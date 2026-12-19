@@ -4,6 +4,7 @@ use time::{OffsetDateTime, macros::format_description};
 const RUN: &[(&str, &str)] = &[
     ("SESSION", "session_name"),
     ("RUN", "run_name"),
+    ("TAGS", "tags"),
     ("ID", "run_id"),
     ("NODE", "hostname"),
     ("STATE", "state"),
@@ -15,6 +16,19 @@ const RUN: &[(&str, &str)] = &[
     ("EXIT", "exit_code"),
     ("MEMO", "memo_title"),
 ];
+const WAKE: &[(&str, &str)] = &[
+    ("WAKE ID", "id"),
+    ("RUN", "run_name"),
+    ("RUN ID", "run_id"),
+    ("SESSION", "session_name"),
+    ("ACCOUNT", "account_id"),
+    ("PROFILE", "account_name"),
+    ("STATE", "state"),
+    ("EVENT", "event_type"),
+    ("ATTEMPTS", "attempts"),
+    ("NEXT ATTEMPT UTC", "next_attempt_at"),
+    ("LAST ERROR", "last_error"),
+];
 const NODE: &[(&str, &str)] = &[
     ("NODE", "hostname"),
     ("ID", "id"),
@@ -24,6 +38,7 @@ const NODE: &[(&str, &str)] = &[
 ];
 const SESSION: &[(&str, &str)] = &[
     ("SESSION", "name"),
+    ("TAGS", "tags"),
     ("ID", "id"),
     ("NODE", "hostname"),
     ("STATUS", "activity"),
@@ -124,7 +139,9 @@ pub fn human(value: &Value) {
         Value::Array(rows) if rows.is_empty() => println!("No entries"),
         Value::Array(rows) if rows[0].is_object() => {
             let first = &rows[0];
-            if first.get("session_id").is_some() {
+            if first.get("event_type").is_some() && first.get("attempts").is_some() {
+                table(rows, WAKE)
+            } else if first.get("session_id").is_some() {
                 table(rows, RUN)
             } else if first.get("capabilities").is_some() {
                 table(rows, NODE)

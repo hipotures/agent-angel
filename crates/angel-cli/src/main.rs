@@ -56,9 +56,12 @@ enum Cmd {
         /// Run name. Defaults to the next numbered step.
         #[arg(long)]
         name: Option<String>,
-        /// Mark this run as a test, hidden by default in the dashboard.
+        /// Alias for --tag test (hidden by default in the dashboard).
         #[arg(long = "test")]
         is_test: bool,
+        /// Assign a tag (repeatable).
+        #[arg(long = "tag", value_parser = normalize_tag)]
+        tags: Vec<String>,
         #[arg(long)]
         memo: PathBuf,
         #[arg(long)]
@@ -134,6 +137,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Nodes,
     },
+    /// Add or remove run and session tags.
+    Tag {
+        #[command(subcommand)]
+        action: TagCommand,
+    },
     Wakes,
     /// Manage an outstanding wake by run name, run ID or wake ID.
     Wake {
@@ -142,6 +150,21 @@ enum Cmd {
     },
     /// Show remote command outcomes, including rejection reasons.
     Commands,
+}
+#[derive(Subcommand)]
+enum TagCommand {
+    Add(TagTarget),
+    #[command(alias = "remove")]
+    Rm(TagTarget),
+}
+#[derive(Args)]
+struct TagTarget {
+    run_or_session: String,
+    #[arg(value_parser = normalize_tag)]
+    tag: String,
+    /// Resolve the identifier as a session.
+    #[arg(long)]
+    session: bool,
 }
 #[derive(Subcommand)]
 enum WakeCommand {
@@ -207,7 +230,9 @@ async fn execute(cli: Cli) -> Result<Value> {
     }
     if let Install { hub_url, driver } = cli.cmd {
         confirm(cli.yes)?;
-        return setup::install(hub_url, driver);
+        let mut installed = setup::install(hub_url, driver)?;
+        installed["console"] = setup::console_status(&config()?).await;
+        return Ok(installed);
     }
     let c = config()?;
     let client = reqwest::Client::builder()
@@ -244,6 +269,7 @@ async fn execute(cli: Cli) -> Result<Value> {
             queue,
             name,
             is_test,
+            mut tags,
             memo,
             session_dir,
             profile,
@@ -258,29 +284,32 @@ async fn execute(cli: Cli) -> Result<Value> {
             let console = if no_wake {
                 None
             } else {
-                let driver = if env::var_os("A2_DRIVER").is_none()
-                    && env::var_os("HERDR_PANE_ID").is_none()
-                    && env::var_os("TMUX_PANE").is_some()
-                {
-                    "tmux"
-                } else {
-                    &c.driver
-                };
-                let mut target = Terminal::new(driver)?.detect_current().await?;
+                let mut target = Terminal::new(setup::current_driver(&c))?
+                    .detect_current()
+                    .await?;
                 if let Some(a) = account {
                     target.account_id = a
                 }
-                ensure!(!target.account_id.is_empty(), "set --account or A2_ACCOUNT");
+                ensure!(
+                    !target.account_id.trim().is_empty(),
+                    "set --account or A2_ACCOUNT"
+                );
                 Some(target)
             };
             let named_session = session.is_some();
+            if is_test {
+                tags.push("test".into());
+            }
+            tags.sort();
+            tags.dedup();
             let spec = RunSpec {
                 queue,
                 named_session,
                 run_name: name,
                 memo_title: String::new(),
                 memo_sha256: String::new(),
-                is_test,
+                is_test: tags.iter().any(|tag| tag == "test"),
+                tags,
                 id: RunId::random(),
                 session: Session {
                     id: if named_session {
@@ -351,6 +380,23 @@ async fn execute(cli: Cli) -> Result<Value> {
         }
         Continue { id, no_wake } => {
             post(&format!("runs/{}/continue", segment(&id))).json(&json!({"no_wake":no_wake}))
+        }
+        Tag { action } => {
+            let (target, add) = match action {
+                TagCommand::Add(target) => (target, true),
+                TagCommand::Rm(target) => (target, false),
+            };
+            let kind = if target.session {
+                "sessions"
+            } else {
+                "targets"
+            };
+            let path = format!("{kind}/{}/tags", segment(&target.run_or_session));
+            if add {
+                post(&path).json(&json!({"tag":target.tag}))
+            } else {
+                client.delete(format!("{base}/{path}/{}", segment(&target.tag)))
+            }
         }
         Wakes => get("wakes"),
         Wake { action } => match action {

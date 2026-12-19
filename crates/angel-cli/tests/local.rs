@@ -67,6 +67,87 @@ fn machine_readable_errors() {
     assert_eq!(v["error"]["code"], "USAGE");
 }
 #[test]
+fn submit_tags_and_test_alias_reach_daemon() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let home = Home::new();
+    let state = home.0.join(".local/state/agent-angel");
+    fs::create_dir_all(&state).unwrap();
+    let listener = UnixListener::bind(state.join("socket")).unwrap();
+    let daemon = std::thread::spawn(move || {
+        for expected in [
+            serde_json::json!(["gpu", "smoke"]),
+            serde_json::json!(["gpu", "test"]),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            let body: Value = serde_json::from_str(&line).unwrap();
+            let spec = &body["submission"];
+            assert_eq!(spec["tags"], expected);
+            assert_eq!(
+                spec["is_test"],
+                expected
+                    .as_array()
+                    .unwrap()
+                    .contains(&Value::String("test".into()))
+            );
+            writeln!(
+                socket,
+                "{}",
+                serde_json::json!({"tags":spec["tags"],"is_test":spec["is_test"]})
+            )
+            .unwrap();
+        }
+    });
+    for (tags, test) in [
+        (["--tag", " GPU ", "--tag", "Smoke"], false),
+        (["--tag", "gpu", "--tag", "GPU"], true),
+    ] {
+        let mut cmd = home.command();
+        cmd.args([
+            "submit",
+            "--json",
+            "--no-wake",
+            "--memo",
+            "memo.md",
+            "--session-dir",
+        ])
+        .arg(&home.0)
+        .args(tags);
+        if test {
+            cmd.arg("--test");
+        }
+        let output = cmd.args(["--", "runner"]).output().unwrap();
+        let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{data}");
+        assert_eq!(data["data"]["is_test"], test);
+    }
+    daemon.join().unwrap();
+    let output = home
+        .command()
+        .args([
+            "submit",
+            "--json",
+            "--tag",
+            "bad tag",
+            "--no-wake",
+            "--memo",
+            "memo.md",
+            "--session-dir",
+        ])
+        .arg(&home.0)
+        .args(["--", "runner"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["error"]["code"],
+        "USAGE"
+    );
+}
+
+#[test]
 #[ignore = "requires systemd --user, cgroups v2 and bubblewrap"]
 fn sandbox_on_linux() {
     let h = Home::new();

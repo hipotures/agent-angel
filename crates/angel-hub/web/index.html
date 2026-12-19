@@ -62,39 +62,58 @@
 <div id="timeline-list" hidden>
 <div id="timeline">
   <div class="row"><strong id="timeline-title"></strong><a id="back-sessions" class="tm-btn tm-btn--ghost tm-btn--sm" href="#sessions"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m7-7-7 7 7 7"/></svg><span>All sessions</span></a><span id="session-meta"></span>
-    <button id="session-test" class="tm-btn tm-btn--sm" hidden>Mark session as test</button>
     <a id="charts" class="tm-btn tm-btn--sm" target="_blank" rel="noopener noreferrer" hidden>Open charts ↗</a>
   </div>
+  <div id="session-tags" class="tag-editor row"></div>
 </div>
   <ol id="steps"></ol>
   <p id="timeline-note" role="status"></p>
 </div>
 <aside class="tm-panel" id="detail" hidden>
-<div class="tm-panel__head"><h2 class="tm-panel__title">Details</h2></div>
-<div class="tm-panel__body">
-<button id="run-test" class="tm-btn tm-btn--sm" hidden>Mark run as test</button>
-<div id="memo-actions" hidden>
-  <div class="row">
-    <button id="preview-memo" class="tm-btn tm-btn--sm" disabled>Preview memo</button>
-    <button id="download-memo" class="tm-btn tm-btn--sm tm-btn--ghost" disabled>Download memo</button>
+<div class="tm-panel__head row"><h2 class="tm-panel__title">Details</h2><div class="row" id="detail-badges">
+  <span id="detail-step" class="chip"></span><button id="copy-id" class="tm-btn tm-btn--sm" title="Copy full run ID"></button>
+</div></div>
+<div class="tm-panel__body detail-body">
+  <div id="run-identity">
+    <div class="row identity-heading"><h3 id="detail-name"></h3><div class="row"><span id="detail-exit" class="chip"></span><span id="detail-state" class="state"></span></div></div>
+    <div class="row identity-links"><span id="detail-session"></span><a id="detail-charts" target="_blank" rel="noopener noreferrer" hidden>Machina Visualis ↗</a></div>
+    <div id="run-tags" class="tag-editor row"></div>
   </div>
-  <small id="memo-status" role="status"></small>
-</div>
-<div id="run-command" hidden>
-  <div class="row"><span class="tm-label">Command</span>
-    <button id="copy-command" class="tm-btn tm-btn--ghost tm-btn--sm" aria-live="polite" disabled>Copy</button>
+  <div id="detail-alerts" class="detail-alerts" hidden></div>
+  <div id="memo-actions" class="detail-card" hidden>
+    <div class="row detail-section-head">
+      <div class="row"><span class="tm-label">Memo</span><span id="memo-sha" class="chip"></span></div>
+      <div class="row">
+        <button id="preview-memo" class="tm-btn tm-btn--sm tm-btn--primary" disabled>Preview memo</button>
+        <button id="download-memo" class="tm-btn tm-btn--sm" disabled>Download</button>
+      </div>
+    </div>
+    <p id="memo-title"></p>
+    <div class="row memo-path"><code id="memo-path"></code><button id="copy-path" class="tm-btn tm-btn--sm">Copy</button></div>
+    <small id="memo-status" role="status"></small>
   </div>
-  <code id="command-text"></code>
-</div>
-<div id="step-events" hidden></div>
-<dl></dl>
-<details id="identifiers"><summary>Full identifiers</summary><dl></dl></details>
-<div id="actions"></div>
-<p role="status" id="message"></p>
+  <dl id="run-metadata" class="metadata-grid"></dl>
+  <div id="run-command" hidden>
+    <div class="row"><span class="tm-label">Command</span>
+      <button id="copy-command" class="tm-btn tm-btn--ghost tm-btn--sm" aria-live="polite" disabled>Copy</button>
+    </div>
+    <code id="command-text"></code>
+  </div>
+  <dl id="general-fields"></dl>
+  <details id="identifiers" class="detail-card"><summary>Full identifiers &amp; technical metadata</summary><dl></dl><div id="step-events" hidden></div></details>
+  <div id="actions" class="row"></div>
+  <p role="status" id="message"></p>
 </div>
 </aside>
 </div>
 </main>
+<dialog class="tm-dialog" id="account-dialog" aria-labelledby="account-heading">
+  <header class="tm-dialog__head"><h2 class="tm-dialog__title" id="account-heading">Set wake account</h2></header>
+  <form id="account-form">
+    <div class="tm-dialog__body tm-field"><label class="tm-label" for="account-input">Account ID</label><input id="account-input" class="tm-input" required autocomplete="off"></div>
+    <div class="tm-dialog__foot row"><button type="button" class="tm-btn" id="account-cancel">Cancel</button><button type="submit" class="tm-btn tm-btn--primary">Set account</button></div>
+  </form>
+</dialog>
 <dialog class="tm-dialog" id="memo-preview" aria-labelledby="memo-heading">
   <header class="tm-dialog__head"><h2 class="tm-dialog__title" id="memo-heading">Memo</h2></header>
   <div class="tm-dialog__body">

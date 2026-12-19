@@ -171,6 +171,8 @@ impl Node {
     async fn launch(self: &Arc<Self>, mut s: RunSpec) -> Result<RunId> {
         let mut pending = self.launches.lock().await;
         s.validate()?;
+        s.tags = s.normalized_tags()?;
+        s.is_test = s.tags.iter().any(|tag| tag == "test");
         ensure!(
             fs::read_to_string(state().join("approval")).is_ok_and(|v| v == self.c.hub_url),
             "node is not approved"
@@ -261,6 +263,12 @@ impl Node {
                 s.session.id = serde_json::from_value(data["session_id"].clone())?;
                 s.session.name = serde_json::from_value(data["session_name"].clone())?;
                 s.run_name = serde_json::from_value(data["run_name"].clone())?;
+                if let Some(tags) = data.get("tags") {
+                    s.tags = serde_json::from_value(tags.clone())?;
+                }
+                if let Some(test) = data["is_test"].as_bool() {
+                    s.is_test = test;
+                }
                 true
             }
             Ok(response)
@@ -899,7 +907,6 @@ async fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
             .cloned()
             .unwrap_or(v),
     )?;
-    let is_test = spec.is_test;
     let id = n.launch(spec).await?;
     let record = Record::load(id)?;
     let saved = record.spec;
@@ -910,7 +917,7 @@ async fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
             .to_owned()
     });
     Ok(
-        json!({"hostname":hostname,"run_id":id,"state":record.status,"queue":saved.queue,"is_test":is_test,"session_id":saved.session.id,"session_name":saved.session.name,"run_name":saved.run_name,"memo_title":saved.memo_title}),
+        json!({"hostname":hostname,"run_id":id,"state":record.status,"queue":saved.queue,"is_test":saved.is_test,"tags":saved.tags,"session_id":saved.session.id,"session_name":saved.session.name,"run_name":saved.run_name,"memo_title":saved.memo_title}),
     )
 }
 pub async fn daemon() -> Result<()> {

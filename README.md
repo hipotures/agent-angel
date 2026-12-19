@@ -100,7 +100,16 @@ a2 status --all
 
 Codex can use its detected account ID. To select a specific Agent Accounts
 profile, set `A2_ACCOUNT` to its profile ID.
-Optionally set `A2_AGENT` to `codex`, `claude`, `gemini` or `antigravity`.
+A wake-enabled submission binds to the calling console's `HERDR_PANE_ID`
+(or `TMUX_PANE`). For Herdr, A2 uses that pane's registered agent type and
+detects the account from the matching foreground process and its agent-specific
+configuration. Herdr's agent registry reports the type, while account identity
+comes from the agent. If the account cannot be uniquely resolved, set
+`A2_ACCOUNT` or pass `--account` with the Agent Accounts profile ID.
+Use `a2 doctor --json` inside each agent pane to inspect the detected pane,
+agent and account. Installing from a pane reports the same information.
+Set `A2_AGENT` to `codex`, `claude`, `gemini` or `antigravity` if
+automatic agent detection is unavailable. A conflicting Herdr agent is rejected.
 Replace `--no-wake` with `--reset-session`. The agent ends its turn when the
 node accepts the submission. Point the agent configuration to
 `~/.local/share/agent-angel/SKILL.md`, the installed copy of the
@@ -139,7 +148,9 @@ successful result and marks it as stale.
 - **Runs** and **Wakes** show details for the selected card. Follow a session
   link to open its timeline at the corresponding step. The back button restores
   the original selection, search filter and scroll position. In **Wakes → Details**,
-  **Dismiss wake** closes an unacknowledged wake after confirmation.
+  **Dismiss wake** closes an unacknowledged wake after confirmation. Queued wakes
+  also offer **Set account** in Wakes and run Details. The compact run
+  Details panel groups tags, alerts, memo, execution metadata and identifiers.
 
 ## Sessions and steps
 
@@ -258,31 +269,43 @@ Set `A2_DASHBOARD_URL` on the Hub to a template such as
 The destination must support the chosen URL format. The browser opens the
 link directly. The Hub does not fetch charts.
 
-## Test runs
+## Tags and test runs
 
-After updating the Hub, CLI and `angeld`, use `--test` to mark a test run.
+Use repeatable `--tag NAME` options when submitting. `--test` is an alias for
+`--tag test`. Tags are trimmed, lowercased and limited to 1–32 ASCII letters,
+digits, hyphens and underscores.
 
 ```sh
 mkdir -p ~/angel-test
 printf '%s\n' 'Dashboard test' > ~/angel-test/memo.md
-a2 submit --test --session-dir ~/angel-test --memo memo.md --profile cpu-strict --no-wake -- /usr/bin/sleep 120
+a2 submit --test --tag smoke --tag gpu --session-dir ~/angel-test --memo memo.md --profile cpu-strict --no-wake -- /usr/bin/sleep 120
+a2 tag add baseline verified
+a2 tag rm baseline verified
+a2 tag add f3-search test --session
+a2 tag rm f3-search test --session
 ```
 
-The dashboard hides test runs by default. In **Settings**, select **Show test
-runs** to include them in statistics, lists, timelines and charts. The browser
-remembers this preference and the **Time zone** setting, which defaults to UTC.
+Identifiers accept names and unambiguous UUID prefixes. Use `--session` for
+a session when a run has the same name, or specify the target's UUID.
+Use `+ Tag` and the removal buttons on tag chips in Dashboard Details or the
+session header. Search by tag name or use `tag:NAME` for an exact match.
 
-In **Sessions**, select **Mark session as test** to cover existing and future
-steps, their timeline events and wakes. To undo, enable **Show test runs**
-and select **Remove session test flag**. Each run keeps its individual flag.
-For a mixed session, use **Mark run as test** or **Mark run as standard**
-in run or wake details. Sessions disappear when all their steps are hidden.
+The special tag `test` controls visibility. A run counts as a test if either
+it or its session has that tag. New runs in a session tagged `test` also
+receive the tag directly. Removing the session tag exposes runs without
+their own `test` tag. The Dashboard hides test runs by default. In
+**Settings**, select **Show test runs** to include them in statistics, lists,
+timelines and charts. Sessions disappear when all their steps are hidden.
+The browser remembers this preference and the **Time zone** setting.
 
-Classification changes apply to all viewers. They do not cancel runs or wakes.
-A continuation inherits the original node submission flag. The session flag
-applies to continuations as well. Older records without `is_test` count as regular runs. The CLI and
-API return both groups by default. On `/api/v1/runs` and `/api/v1/wakes`,
-`include_tests=false` filters results before the query limit applies.
+Tags apply to all viewers. Changing them does not cancel runs or wakes.
+SQLite upgrades preserve old individual test flags and session overrides as
+`test` tags. JSON responses include the directly assigned `tags` array and
+the effective `is_test` boolean. Session lists retain the former aggregate
+`is_test` indicator when all steps are tests. The CLI and API include tests
+by default. On runs, sessions and wakes, `include_tests=false` filters before
+the query limit. On run and session lists, `tag=NAME` selects matching tags
+(the run filter `tag=test` also matches a tagged session).
 
 ## Deployment and limits
 
@@ -361,11 +384,13 @@ a2 wake set-account RUN_OR_WAKE_ID ACCOUNT_ID
   and closes pending delivery commands. The run's execution state and
   acknowledgment timestamp are preserved. Use this when the notification
   is no longer needed. The dashboard offers the same action under
-  **Wakes → Details → Dismiss wake**.
+  **Wakes → Details → Dismiss wake** or the wake banner in run Details.
 - **Set account** corrects an account in `WAITING_QUOTA`, `HELD` or
   `READY_TO_WAKE`. It updates the wake and the associated run's account
   in the Hub, clears `last_error` and makes the wake eligible for an
   immediate quota retry. Active drains are reevaluated for the new account.
+  Use **Set account** in the Dashboard. Known profile display names appear
+  in Details; the full account ID is available under Full identifiers.
   Fix `A2_ACCOUNT` for future submissions as well.
 
 Both commands support `--json`, exact run names and full or unambiguous
@@ -438,10 +463,15 @@ access, use Pangolin and block direct access to the Hub port.
 | POST /api/v1/queued-submissions | Submitted event with queue name | Session ID, session name and step name |
 | POST /api/v1/runs/{id}/stop | Required reason (1–512 printable characters), optional force | Stop command |
 | POST /api/v1/submissions | Event with Submitted payload | Session ID, session name and step name |
-| GET /api/v1/sessions | Optional `include_tests` | Session list |
+| GET /api/v1/sessions | Optional `include_tests`, `tag` | Session list |
 | GET /api/v1/sessions/{name} | Name or ID | Session, steps, alerts and wakes |
-| POST /api/v1/sessions/{id}/test | `{"is_test":true}` or `false` for the flag | Set or clear the session override |
-| POST /api/v1/runs/{id}/test | Boolean `is_test` in a JSON object | Set the individual run flag |
+| GET /api/v1/runs | Optional `include_tests`, `tag`, `node`, `session`, `limit` | Run list |
+| POST /api/v1/runs/{id}/tags | `{"tag":"verified"}` | ID, tags and effective is_test |
+| DELETE /api/v1/runs/{id}/tags/{tag} | | ID, tags and effective is_test |
+| POST /api/v1/sessions/{id}/tags | `{"tag":"test"}` | ID, tags and session test state |
+| DELETE /api/v1/sessions/{id}/tags/{tag} | | ID, tags and session test state |
+| POST /api/v1/sessions/{id}/test | Boolean `is_test` in a JSON object | Legacy alias for changing the session test tag |
+| POST /api/v1/runs/{id}/test | Boolean `is_test` in a JSON object | Legacy alias for changing the run test tag |
 | POST /api/v1/sessions/{name}/close | `{}` | Closed session |
 | GET /api/v1/memos/{id} | Full run UUID | Current memo (`text`, `html`, `changed`), caching disabled |
 | GET /api/v1/runs/{id} | Name or ID | RunStatus, memo metadata and `command` argument array |
@@ -453,7 +483,9 @@ The node stores its UUID in `~/.local/state/agent-angel/node_id`. On connection
 it sends `HELLO` and receives `STATUS`. Only approved nodes receive commands.
 The Hub sends `RECEIVED` after persisting a WebSocket event. Retries reuse the
 event or command ID. The receiver must detect duplicates before changing state.
-An agent acknowledgment applies to a specific wake.
+An agent acknowledgment applies to a specific wake. Codex wake delivery and
+console resets wait briefly after inserting text before sending Enter to
+allow Codex to finish processing the paste.
 
 ## Node behavior
 

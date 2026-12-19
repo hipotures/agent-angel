@@ -131,6 +131,8 @@ pub struct RunStatus {
     pub memo_sha256: Option<String>,
     #[serde(default)]
     pub is_test: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub run_id: RunId,
     pub session_id: SessionId,
     pub node_id: NodeId,
