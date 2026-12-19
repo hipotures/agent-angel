@@ -107,3 +107,8 @@ summary {font-weight:600;margin-bottom:8px}
 #charts {margin-left:auto}
 #dashboard td:last-child {white-space:normal;min-width:16ch;overflow-wrap:anywhere;line-height:1.45}
 #dashboard td:nth-child(2) {white-space:normal;max-width:22ch;overflow-wrap:anywhere}
+#memo-actions {margin-bottom:14px}
+#memo-status {color:var(--tm-text-2)}
+#memo-preview {--tm-dialog-w:min(52rem,calc(100vw - 2rem))}
+#memo-preview iframe {display:block;border:0;width:100%;height:60dvh}
+#memo-warning {margin:0 0 12px}

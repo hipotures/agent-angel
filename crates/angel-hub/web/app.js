@@ -120,7 +120,73 @@ function recent(runs) {
 }
 
 let selected, approvalPending = false;
+const memoDialog=$('#memo-preview');
+const memoFrame=memoDialog.querySelector('iframe');
+const previewMemo=$('#preview-memo'), downloadMemo=$('#download-memo');
+let memoRun, memoRequest;
+memoDialog.onclose=()=>{
+  memoFrame.removeAttribute('srcdoc');
+  $('#save-memo').onclick=null;
+};
+function memoActions(run) {
+  if (memoRun?.run_id!==run?.run_id) {
+    memoRequest?.abort();
+    memoRequest=null;
+    memoDialog.close();
+    setText($('#memo-status'),'');
+  }
+  memoRun=run;
+  $('#memo-actions').hidden=!run?.memo_path;
+  if (!run?.memo_path) return;
+  const online=snapshot?.nodes.some(n=>n.id===run.node_id && n.memo_online);
+  previewMemo.disabled=downloadMemo.disabled=!online || !!memoRequest;
+  if (!online) setText($('#memo-status'),'Node offline or memo access disabled.');
+  else if (!memoRequest && $('#memo-status').textContent.startsWith('Node offline')) setText($('#memo-status'),'');
+}
+async function requestMemo(download) {
+  const run=memoRun;
+  const controller=new AbortController();
+  memoRequest=controller;
+  memoActions(run);
+  setText($('#memo-status'),'Reading memo…');
+  const timeout=setTimeout(()=>controller.abort(),7000);
+  try {
+    const response=await fetch('/api/v1/memos/'+encodeURIComponent(run.run_id),
+      {cache:'no-store',signal:controller.signal});
+    if (!response.ok) throw Error();
+    const data=await response.json();
+    if (controller!==memoRequest) return;
+    setText($('#memo-status'),'');
+    const save=()=>{
+      const link=document.createElement('a');
+      link.href=URL.createObjectURL(new Blob([data.text],{type:'text/markdown;charset=utf-8'}));
+      link.download='memo-'+short(run.run_id)+'.md';
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    };
+    if (download && !data.changed) return save();
+    setText($('#memo-heading'),'Memo · '+stepName(run)+' · '+short(run.run_id));
+    $('#memo-warning').hidden=!data.changed;
+    $('#save-memo').onclick=save;
+    memoFrame.srcdoc=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+      <style>body{color:${getComputedStyle(memoDialog).color};font:16px/1.6 system-ui;overflow-wrap:anywhere;margin:0 12px 0 0}
+      pre{white-space:pre-wrap}code{font-size:.92em}body>:first-child{margin-top:0}</style>${data.html}`;
+    memoDialog.showModal();
+  } catch {
+    if (controller===memoRequest) setText($('#memo-status'),'Memo unavailable. Check the node, file and workspace permissions.');
+  } finally {
+    clearTimeout(timeout);
+    if (controller===memoRequest) {
+      memoRequest=null;
+      memoActions(memoRun);
+    }
+  }
+}
+previewMemo.onclick=()=>requestMemo(false);
+downloadMemo.onclick=()=>requestMemo(true);
+
 function showDetails(record) {
+  memoActions(view==='runs' || sessionName ? record : null);
   const detail = $('#detail');
   detail.hidden = !record;
   if (!record) return;
@@ -392,6 +458,7 @@ function navigate() {
   const [name,slug] = location.hash.slice(1).split('/');
   sessionName = name==='sessions' && /^[a-zA-Z0-9_-]{1,80}$/.test(slug||'') ? slug : '';
   resetTimeline();
+  memoActions(null);
   if (sessionName) sessionData = timelinePreview();
   $('#steps').replaceChildren();
   $('#timeline').hidden=!sessionName;
@@ -470,6 +537,7 @@ function draw({nodes,runs,wakes},previous) {
   for (const key of Object.keys(columns)) setText($('#'+key+'-count'),snapshot[key].length);
   if (sessionName) {drawTimeline();return;}
   if (view!=='dashboard') {
+    if (view==='runs' && previous?.nodes!==nodes) memoActions(memoRun);
     if (!previous || previous[view]!==snapshot[view] || (view==='sessions' && previous.runs!==runs)) drawList();
     return;
   }

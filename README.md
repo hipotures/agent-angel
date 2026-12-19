@@ -45,6 +45,29 @@ W CLI czas jest w UTC. Opcja `--json` zachowuje pełne ID i znaczniki Unix.
 Pierwsza linia memo.md ma zawierać jednozdaniowy cel kroku do 256 znaków.
 Daemon pomija puste linie, usuwa początkowe `# ` i skraca tytuł do 256 znaków.
 Hub zapisuje tytuł, ścieżkę i SHA-256 pliku. Treść pozostaje na węźle.
+
+Przyciski **Preview memo** i **Download memo** w Details pobierają bieżący
+plik z zatwierdzonego węzła przez WebSocket. Jeśli SHA-256 różni się od
+zapisanego przy uruchomieniu, dashboard pokazuje ostrzeżenie przed pobraniem.
+Hub przetwarza treść w pamięci, poza SQLite i kolejką zdarzeń.
+
+Domyślnie odczyt jest wyłączony. Każdy klient z dostępem do API Huba może
+pobrać udostępnione memo. Włącz tę funkcję tylko w zaufanej sieci.
+Po aktualizacji Huba i węzła dodaj do `~/.config/agent-angel/node.toml`
+przed sekcjami profili listę bezwzględnych ścieżek do dozwolonych projektów
+lub katalogów roboczych, a następnie uruchom ponownie usługę `angeld`.
+
+```toml
+memo_roots = ["/work/projects"]
+```
+
+Węzeł ustala ścieżkę z lokalnego rekordu uruchomienia. Katalog sesji musi
+należeć do jednego z powyższych katalogów, a plik do katalogu sesji.
+Wymagany jest Linux z `openat2` i `/proc/self/fd`. Odczyt obejmuje wyłącznie
+zwykłe pliki UTF-8 do 1 MiB. Węzeł odrzuca dowiązania symboliczne,
+pliki z wieloma dowiązaniami twardymi i przejścia przez kolejne punkty
+montowania wewnątrz dozwolonego katalogu.
+
 Migracja zachowuje historyczne ID i numeruje kroki w kolejności utworzenia.
 Nazwy starszych sesji są normalizowane, powtórzenia dostają przyrostek
 `-2`, `-3` itd. Brakujących tytułów i skrótów nie da się odtworzyć z bazy.
@@ -217,6 +240,7 @@ wymaga Pangolin i zablokowania bezpośredniego dostępu do portu Huba.
 | GET /api/v1/sessions | opcjonalne include_tests | Lista sesji |
 | GET /api/v1/sessions/{name} | nazwa lub ID | Sesja, kroki, alarmy i wybudzenia |
 | POST /api/v1/sessions/{name}/close | `{}` | Zamknięta sesja |
+| GET /api/v1/memos/{id} | pełny UUID uruchomienia | bieżące memo (text, html, changed), bez cache |
 | GET /api/v1/runs/{id} | nazwa lub ID | RunStatus i metadane memo |
 
 Węzeł zachowuje UUID w `~/.local/state/agent-angel/node_id`. Po połączeniu

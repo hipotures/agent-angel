@@ -12,12 +12,14 @@ use axum::{
 use serde_json::{Value as V, from_str as parse, json, to_string as encode};
 use sqlx::{Row, SqlitePool, query as q, query_scalar as scalar, sqlite::*};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
+mod memo;
 mod queue;
 mod sessions;
 mod web;
 #[derive(Clone)]
 struct Hub {
     db: SqlitePool,
+    memos: Arc<memo::Connections>,
     auto: Vec<ipnet::IpNet>,
     quota: Arc<dyn QuotaProvider>,
 }
@@ -61,6 +63,7 @@ async fn main() -> Result<()> {
         .await?;
     sessions::migrate(&db).await?;
     let h = Hub {
+        memos: Arc::default(),
         db,
         auto: env::var("A2_AUTO_APPROVE_CIDRS")
             .unwrap_or_default()
@@ -91,6 +94,7 @@ async fn main() -> Result<()> {
         .route("/api/v1/{collection}", get(list))
         .route("/api/v1/{collection}/{id}/{action}", post(control))
         .route("/api/v1/runs/{id}", get(run))
+        .route("/api/v1/memos/{id}", get(memo::show))
         .route(DRAINS, post(drain))
         .route("/api/v1/drains/{id}", axum::routing::delete(undrain))
         .with_state(h);
@@ -145,10 +149,22 @@ async fn channel(h: Hub, mut ws: WebSocket) -> Result<()> {
     };
     let id = e.node_id.to_string();
     let mut timer = tokio::time::interval(Duration::from_secs(2));
+    let (tx, mut requests) = tokio::sync::mpsc::channel::<memo::Request>(4);
+    if e.capabilities.iter().any(|c| c == MEMO_CAPABILITY) {
+        h.memos.register(&id, tx.clone());
+    }
+    let mut pending: Option<memo::Request> = None;
     let mut sent = std::collections::HashSet::new();
     loop {
         tokio::select! {
+        Some(request)=requests.recv(), if pending.is_none()=>{
+            if request.reply.is_closed(){continue}
+            let frame=HubFrame::ReadMemo{request_id:request.id,run_id:request.run};
+            ws.send(Message::Text(encode(&frame)?.into())).await?;
+            pending=Some(request);
+        },
         _=timer.tick()=>{
+        if pending.as_ref().is_some_and(|p|p.reply.is_closed()){pending=None;}
         let state:String=scalar("SELECT status FROM nodes WHERE id=?").bind(&id).fetch_one(&h.db).await?;
         ws.send(Message::Text(encode(&HubFrame::Status(EnrollmentReply{node_id:e.node_id,status:decode(state.clone())?}))?.into())).await?;
         if state=="REVOKED"{break}
@@ -158,7 +174,15 @@ async fn channel(h: Hub, mut ws: WebSocket) -> Result<()> {
         }
         },
         message=ws.recv()=>match message{
-        Some(Ok(Message::Text(m)))=>{let NodeFrame::Event(ev)=parse(&m)? else{bail!("expected event")};ensure!(ev.node_id==e.node_id,"wrong node");queue::ingest(&h,&ev).await?;ws.send(Message::Text(encode(&HubFrame::Received(ev.event_id))?.into())).await?},
+        Some(Ok(Message::Text(m)))=>{match parse(&m)?{
+            NodeFrame::Memo{request_id,memo}=>{
+                if pending.as_ref().is_some_and(|p|p.id==request_id) && let Some(request)=pending.take(){
+                    let _=request.reply.send(memo.filter(|v|v.text.len()<=MAX_MEMO_BYTES));
+                }
+            },
+            NodeFrame::Hello(_)=>bail!("unexpected hello"),
+            NodeFrame::Event(ev)=>{ensure!(ev.node_id==e.node_id,"wrong node");queue::ingest(&h,&ev).await?;ws.send(Message::Text(encode(&HubFrame::Received(ev.event_id))?.into())).await?}
+        }},
         Some(Ok(Message::Ping(_)|Message::Pong(_)))=>{},_=>break
         }
         }
@@ -223,11 +247,21 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
         query = query.bind(None::<String>);
     }
     let rows = query.fetch_all(&mut *db).await?;
-    Ok(Json(V::Array(
-        rows.iter()
-            .map(|r| parse(r))
-            .collect::<serde_json::Result<_>>()?,
-    )))
+    let mut rows = rows
+        .iter()
+        .map(|r| parse::<V>(r))
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    if name == "nodes" {
+        for row in &mut rows {
+            row["memo_online"] = json!(
+                row["status"] == "APPROVED"
+                    && row["id"]
+                        .as_str()
+                        .is_some_and(|id| h.memos.get(id).is_some())
+            );
+        }
+    }
+    Ok(Json(V::Array(rows)))
 }
 const RUNS_SQL: &str = "SELECT json_object(
     'run_id',r.id,'run_name',r.name,'step',r.step,'session_name',s.name,'session_id',r.session_id,

@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 sha2 = "0.10"
+rustix = { version = "1", features = ["fs"] }
 tokio-tungstenite={version="0.28",features=["rustls-tls-native-roots"]}
 angel-drivers.workspace=true
 serde.workspace=true

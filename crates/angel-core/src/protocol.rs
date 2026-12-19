@@ -6,6 +6,13 @@ pub const API: &str = "/api/v1";
 pub const HEALTH: &str = "/healthz";
 pub const ENROLL: &str = "/api/v1/nodes/enroll";
 pub const EVENTS: &str = "/api/v1/events";
+pub const MEMO_CAPABILITY: &str = "memo-read-v1";
+pub const MAX_MEMO_BYTES: usize = 1024 * 1024;
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Memo {
+    pub text: String,
+    pub changed: bool,
+}
 pub const WS: &str = "/api/v1/ws";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Enrollment {
@@ -80,6 +87,10 @@ pub enum Action {
 pub enum NodeFrame {
     Hello(Enrollment),
     Event(Event),
+    Memo {
+        request_id: CommandId,
+        memo: Option<Memo>,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "body", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -87,6 +98,10 @@ pub enum HubFrame {
     Status(EnrollmentReply),
     Command(Command),
     Received(EventId),
+    ReadMemo {
+        request_id: CommandId,
+        run_id: RunId,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "scope", content = "value", rename_all = "lowercase")]

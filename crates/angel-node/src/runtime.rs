@@ -18,12 +18,15 @@ use tokio::{
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+mod memo;
 pub const DEFAULT: &str = include_str!("node.toml");
 #[derive(Deserialize)]
 pub struct Config {
     pub hub_url: String,
     pub driver: String,
     pub metrics_url: Option<String>,
+    #[serde(default)]
+    pub memo_roots: Vec<PathBuf>,
     pub profiles: BTreeMap<String, SandboxPolicy>,
 }
 pub fn home() -> PathBuf {
@@ -662,6 +665,7 @@ async fn session(n: &Arc<Node>) -> Result<()> {
         .filter(|s| Path::new(s).exists())
         .map(String::from)
         .chain([n.c.driver.clone()])
+        .chain((!n.c.memo_roots.is_empty()).then(|| MEMO_CAPABILITY.to_owned()))
         .collect();
     let enroll = Enrollment {
         node_id: n.id,
@@ -718,6 +722,11 @@ async fn session(n: &Arc<Node>) -> Result<()> {
         if let Message::Text(t)=m{
         match serde_json::from_str::<HubFrame>(&t)?{
         HubFrame::Status(s)=>{status=s.status;approval(n,status)?;ensure!(status!=NodeState::Revoked,"revoked")},
+        HubFrame::ReadMemo{request_id,run_id} if status==NodeState::Approved && !n.c.memo_roots.is_empty()=>{
+            let node=n.clone();
+            let memo=tokio::task::spawn_blocking(move || memo::read(&node,run_id)).await?.ok();
+            socket.send(Message::Text(serde_json::to_string(&NodeFrame::Memo{request_id,memo})?.into())).await?;
+        },
         HubFrame::Command(cmd) if status==NodeState::Approved=>{
         let n=n.clone();tokio::spawn(async move{
         let log=state().join("commands").join(cmd.command_id.to_string());

@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 include_dir = "0.7"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 laravel = { package = "laravel-rust", version = "0.2", default-features = false }
 axum={version="0.8",features=["ws"]}
 sqlx={version="0.8",default-features=false,features=["runtime-tokio","sqlite"]}

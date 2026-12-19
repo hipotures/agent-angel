@@ -70,6 +70,13 @@
 <aside class="tm-panel" id="detail" hidden>
 <div class="tm-panel__head"><h2 class="tm-panel__title">Details</h2></div>
 <div class="tm-panel__body">
+<div id="memo-actions" hidden>
+  <div class="row">
+    <button id="preview-memo" class="tm-btn tm-btn--sm" disabled>Preview memo</button>
+    <button id="download-memo" class="tm-btn tm-btn--sm tm-btn--ghost" disabled>Download memo</button>
+  </div>
+  <small id="memo-status" role="status"></small>
+</div>
 <div id="step-events" hidden></div>
 <dl></dl>
 <details id="identifiers"><summary>Full identifiers</summary><dl></dl></details>
@@ -79,6 +86,17 @@
 </aside>
 </div>
 </main>
+<dialog class="tm-dialog" id="memo-preview" aria-labelledby="memo-heading">
+  <header class="tm-dialog__head"><h2 class="tm-dialog__title" id="memo-heading">Memo</h2></header>
+  <div class="tm-dialog__body">
+    <p id="memo-warning" class="wait" hidden>This file has changed since submission. You are viewing the current version.</p>
+    <iframe sandbox title="Memo content"></iframe>
+  </div>
+  <form method="dialog" class="tm-dialog__foot">
+    <button type="button" class="tm-btn tm-btn--ghost" id="save-memo">Download memo</button>
+    <button class="tm-btn" autofocus>Close</button>
+  </form>
+</dialog>
 <dialog class="tm-dialog" id="settings" aria-labelledby="settings-title">
   <header class="tm-dialog__head"><h2 class="tm-dialog__title" id="settings-title">Settings</h2></header>
   <div class="tm-dialog__body">
