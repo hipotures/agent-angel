@@ -1,11 +1,12 @@
-use angel_core::{ConsoleDriver, SandboxDriver};
+use angel_core::{ConsoleDriver, RunState, SandboxDriver};
 use angel_drivers::{SystemdBwrapDriver, Terminal};
 use angel_node::runtime::*;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     env, fs,
     os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
     process::Command,
 };
 fn ok(command: &str, args: &[&str]) -> bool {
@@ -14,11 +15,74 @@ fn ok(command: &str, args: &[&str]) -> bool {
         .output()
         .is_ok_and(|o| o.status.success())
 }
+// A running workload still depends on angeld's pipe readers and exit watcher.
+fn ensure_idle() -> Result<()> {
+    let dir = state().join("runs");
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path().join("run.json");
+        if !path.exists() {
+            continue;
+        }
+        let record: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let status: RunState = serde_json::from_value(record["status"].clone())
+            .with_context(|| format!("unknown run status in {}", path.display()))?;
+        ensure!(
+            status.terminal(),
+            "angeld has an outstanding run ({}); retry make install after the run finishes",
+            path.parent().unwrap().display()
+        );
+    }
+    Ok(())
+}
+
+fn install_skills() -> Result<Vec<PathBuf>> {
+    let root = home();
+    let mut paths = vec![
+        root.join(".local/share/agent-angel/SKILL.md"),
+        root.join(".agents/skills/a2/SKILL.md"),
+        root.join(".claude/skills/a2/SKILL.md"),
+        root.join(".gemini/config/skills/a2/SKILL.md"),
+    ];
+    // Refresh existing legacy or custom installations alongside the shared
+    // discovery locations, so an older, higher-priority copy cannot shadow it.
+    for legacy in [
+        ".codex/skills/a2",
+        ".gemini/skills/a2",
+        ".gemini/antigravity-cli/skills/a2",
+    ] {
+        let dir = root.join(legacy);
+        if dir.exists() {
+            paths.push(dir.join("SKILL.md"));
+        }
+    }
+    for variable in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
+        if let Some(dir) = env::var_os(variable).filter(|dir| !dir.is_empty()) {
+            paths.push(PathBuf::from(dir).join("skills/a2/SKILL.md"));
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    for path in &paths {
+        fs::create_dir_all(path.parent().unwrap())?;
+        atomic(path, include_bytes!("../../../skills/a2/SKILL.md"))?;
+    }
+    Ok(paths)
+}
+
 pub fn install(url: Option<String>, driver: Option<String>) -> Result<Value> {
     let bin = home().join(".local/bin");
     let units = home().join(".config/systemd/user");
-    let share = home().join(".local/share/agent-angel");
-    for dir in [&bin, &units, &share, &config_dir(), &state()] {
+    let was_active = ok(
+        "systemctl",
+        &["--user", "is-active", "--quiet", "angeld.service"],
+    );
+    if was_active {
+        ensure_idle()?;
+    }
+    for dir in [&bin, &units, &config_dir(), &state()] {
         fs::create_dir_all(dir)?
     }
     let file = config_dir().join("node.toml");
@@ -52,23 +116,25 @@ pub fn install(url: Option<String>, driver: Option<String>) -> Result<Value> {
     } else {
         symlink("a2", link)?
     }
-    atomic(
-        &share.join("SKILL.md"),
-        include_bytes!("../../../skills/a2/SKILL.md"),
-    )?;
+    let skills = install_skills()?;
     atomic(
         &units.join("angeld.service"),
         include_bytes!("../angeld.service"),
     )?;
     ensure!(
         ok("systemctl", &["--user", "daemon-reload"])
-            && ok(
-                "systemctl",
-                &["--user", "enable", "--now", "angeld.service"]
-            ),
+            && ok("systemctl", &["--user", "enable", "angeld.service"]),
         "systemd user activation failed"
     );
-    Ok(json!({"installed":bin,"service":"angeld.service"}))
+    if was_active {
+        ensure_idle()?;
+    }
+    // Restart also starts an inactive service, which covers fresh installs.
+    ensure!(
+        ok("systemctl", &["--user", "restart", "angeld.service"]),
+        "systemd user restart failed"
+    );
+    Ok(json!({"installed":bin,"service":"angeld.service","restarted":was_active,"skills":skills}))
 }
 pub fn current_driver(c: &Config) -> &str {
     if env::var_os("A2_DRIVER").is_some() {

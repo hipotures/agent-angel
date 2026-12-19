@@ -1,6 +1,6 @@
 use angel_core::RunId;
 use serde_json::Value;
-use std::{fs, os::unix::fs::symlink, path::PathBuf, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 struct Home(PathBuf);
 impl Home {
     fn new() -> Self {
@@ -12,6 +12,10 @@ impl Home {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_a2"));
         cmd.env("HOME", &self.0)
             .env_remove("A2_DRIVER")
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("HERDR_PANE_ID")
+            .env_remove("TMUX_PANE")
             .env("A2_HUB_URL", "http://127.0.0.1:1");
         cmd
     }
@@ -24,21 +28,34 @@ impl Drop for Home {
 #[test]
 fn install_twice_without_touching_user_services() {
     let home = Home::new();
-    symlink("/bin/true", home.0.join("systemctl")).unwrap();
+    let systemctl = home.0.join("systemctl");
+    fs::write(
+        &systemctl,
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/systemctl.log"
+case "$2" in
+  is-active) test -f "$HOME/service-active" ;;
+  restart) : > "$HOME/service-active" ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o700)).unwrap();
     let install = || {
-        let out = home
-            .command()
+        home.command()
             .env("PATH", &home.0)
             .args(["install", "--yes", "--json"])
             .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
+            .unwrap()
     };
-    install();
+    let first = install();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stdout)
+    );
+    let first: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first["data"]["restarted"], false);
     let config = home.0.join(".config/agent-angel/node.toml");
     let installed = fs::read_to_string(&config).unwrap();
     let defaults: toml::Value = toml::from_str(&installed).unwrap();
@@ -48,14 +65,72 @@ fn install_twice_without_touching_user_services() {
     );
     let customized = installed.replace("herdr", "tmux");
     fs::write(&config, &customized).unwrap();
-    install();
+    let skills = [
+        ".local/share/agent-angel/SKILL.md",
+        ".agents/skills/a2/SKILL.md",
+        ".claude/skills/a2/SKILL.md",
+        ".gemini/config/skills/a2/SKILL.md",
+    ];
+    let bundled = include_bytes!("../../../skills/a2/SKILL.md");
+    for relative in skills {
+        let path = home.0.join(relative);
+        assert_eq!(fs::read(&path).unwrap(), bundled);
+        fs::write(&path, "old skill").unwrap();
+    }
+    // A previous install may have left a higher-priority legacy skill.
+    let legacy = home.0.join(".gemini/antigravity-cli/skills/a2/SKILL.md");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, "old legacy skill").unwrap();
+
+    let second = install();
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stdout)
+    );
+    let second: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second["data"]["restarted"], true);
     assert_eq!(fs::read_to_string(config).unwrap(), customized);
     assert_eq!(
         fs::read_link(home.0.join(".local/bin/angeld")).unwrap(),
         PathBuf::from("a2")
     );
-    assert!(home.0.join(".local/share/agent-angel/SKILL.md").exists());
+    for relative in skills {
+        assert_eq!(fs::read(home.0.join(relative)).unwrap(), bundled);
+    }
+    assert_eq!(fs::read(legacy).unwrap(), bundled);
     assert!(home.0.join(".config/systemd/user/angeld.service").exists());
+    let log = home.0.join("systemctl.log");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| *line == "--user restart angeld.service")
+            .count(),
+        2
+    );
+    let record = home.0.join(".local/state/agent-angel/runs/run-1/run.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, r#"{"status":"RUNNING"}"#).unwrap();
+    let busy = install();
+    assert!(!busy.status.success());
+    let busy: Value = serde_json::from_slice(&busy.stdout).unwrap();
+    assert!(
+        busy["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("outstanding run")
+    );
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|line| *line == "--user restart angeld.service")
+            .count(),
+        2
+    );
+    fs::write(&record, r#"{"status":"DONE"}"#).unwrap();
+    assert!(install().status.success());
 }
 #[test]
 fn machine_readable_errors() {

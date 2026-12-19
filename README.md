@@ -35,10 +35,15 @@ make install && {
 
 You can now run **`a2` from any directory**. The block adds `~/.local/bin`
 to this shell and saves the export in `~/.bashrc` for future Bash sessions.
-`make install` builds the CLI, installs `a2` and `angeld` in `~/.local/bin`,
-creates `~/.config/agent-angel/node.toml` if missing and enables the
-`angeld` user service. After an upgrade, restart the service when idle
-with `systemctl --user restart angeld`.
+`make install` first fast-forwards the current branch from its Git upstream
+(`git pull --ff-only`), then builds and installs `a2` and `angeld` in
+`~/.local/bin`, refreshes the agent skill and enables and starts or restarts
+the `angeld` user service. Existing configuration is preserved unless a new
+Hub URL is supplied. Run the same command for upgrades. A failed Git update
+stops installation. Use `make install-local` for an intentional build of the
+current checkout without fetching, such as a detached release tag.
+The installer checks outstanding runs before restarting an active daemon
+because its log readers and process watchers are needed until runs finish.
 
 Expect `active` and `true` for `angeld`, `hub`, `systemd`, `bwrap` and
 `cgroups`. Run `a2 doctor --verify-sandbox` to test workload isolation.
@@ -115,9 +120,17 @@ its display name can be the exact email address. Set `A2_AGENT` to `codex`, `cla
 `gemini`, `agy` or `antigravity` if
 automatic agent detection is unavailable. A conflicting Herdr agent is rejected.
 Replace `--no-wake` with `--reset-session`. The agent ends its turn when the
-node accepts the submission. Point the agent configuration to
-`~/.local/share/agent-angel/SKILL.md`, the installed copy of the
-[a2 skill](skills/a2/SKILL.md).
+node accepts the submission. Installation registers the
+[a2 skill](skills/a2/SKILL.md) in the user-level discovery directories:
+
+- Codex, Gemini CLI and Antigravity CLI: `~/.agents/skills/a2/SKILL.md`.
+- Claude Code: `~/.claude/skills/a2/SKILL.md`.
+- Antigravity global configuration: `~/.gemini/config/skills/a2/SKILL.md`.
+
+Custom `CODEX_HOME` and `CLAUDE_CONFIG_DIR` paths and existing legacy A2
+skill installations are refreshed too. The standalone
+`~/.local/share/agent-angel/SKILL.md` copy remains available.
+New agent sessions discover the skill by its name and description.
 
 ### Fix `a2: command not found` in Bash
 
@@ -213,8 +226,8 @@ request a cooperative stop. A stop affects just that step. To cancel a batch,
 cancel waiting steps first. Check `a2 commands` and `a2 status RUN_ID` for
 confirmation. Stop reasons are visible on the Hub. Never include secrets.
 
-Upgrade the Hub, CLI and node together. Reinstall the CLI to refresh the
-bundled skill and restart the idle daemon before using queues.
+Upgrade the Hub, CLI and node together. Run `make install` on each idle node
+to synchronize, refresh the bundled skill and restart the daemon.
 
 ### Commands and memos
 
