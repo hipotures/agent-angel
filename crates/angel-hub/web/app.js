@@ -1,4 +1,5 @@
-import { confirmDialog } from './vendor/the-mechanics/the-mechanics.js';
+import { readChartTokens, createEChartsTheme } from './vendor/the-mechanics/adapters/echarts.js';
+import { confirmDialog, toast, validateInline, enhanceClearable } from './vendor/the-mechanics/the-mechanics.js';
 const $ = selector => document.querySelector(selector);
 const element = (tag, text, cls = '') => {
   const el = document.createElement(tag);
@@ -151,16 +152,16 @@ memoDialog.onclose=()=>{
 function renderMemo() {
   const style=getComputedStyle(memoFrame);
   const tokens=['--tm-surface','--tm-text','--tm-text-2','--tm-inset',
-    '--tm-line-2','--tm-link','--tm-link-hover'];
+    '--tm-line-2','--tm-link','--tm-link-hover','--tm-font-prose','--tm-text-lg','--tm-font-mono'];
   const palette=tokens.map(token=>token+':'+style.getPropertyValue(token).trim()).join(';');
   memoFrame.srcdoc=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
     <style>
       :root{${palette};color-scheme:${style.colorScheme}}
       html,body{background:var(--tm-surface);color:var(--tm-text)}
-      body{font:16px/1.6 system-ui;overflow-wrap:anywhere;margin:0 12px 0 0}
+      body{font:var(--tm-text-lg)/1.6 var(--tm-font-prose);overflow-wrap:anywhere;margin:0 12px 0 0}
       pre,code{background:var(--tm-inset);color:var(--tm-text)}
       pre{white-space:pre-wrap;padding:12px;border:1px solid var(--tm-line-2)}
-      code{font-size:.92em}
+      code{font-family:var(--tm-font-mono);font-size:.92em}
       a{color:var(--tm-link)}a:hover{color:var(--tm-link-hover)}
       blockquote{margin-left:0;padding-left:16px;border-left:3px solid var(--tm-line-2);color:var(--tm-text-2)}
       hr{border:0;border-top:1px solid var(--tm-line-2)}
@@ -181,7 +182,7 @@ function memoActions(run) {
   setText($('#memo-sha'),'sha: '+short(run.memo_sha256));
   $('#memo-sha').hidden=!run.memo_sha256;
   setText($('#memo-path'),run.memo_path || '');
-  $('#memo-path').title=run.memo_path || '';
+  $('#memo-path').dataset.tmTip=run.memo_path || '';
   $('.memo-path').hidden=!run.memo_path;
   $('#copy-path').onclick=()=>copyValue($('#copy-path'),run.memo_path);
   const online=!!run.memo_path && snapshot?.nodes.some(n=>n.id===run.node_id && n.memo_online);
@@ -290,7 +291,7 @@ function tagsOf(record) {
   return record?.is_test && !tags.includes('test') ? [...tags,'test'] : tags;
 }
 function tagChip(tag) {
-  return element('span',tag,'chip'+(tag==='test'?' test-tag':''));
+  return element('span',tag,'tm-chip'+(tag==='test'?' tm-text-warning':''));
 }
 function tagMatches(record, query) {
   return query.startsWith('tag:') ? tagsOf(record).includes(query.slice(4).trim()) : null;
@@ -306,6 +307,7 @@ function renderTags(container,record,session=false) {
   container.dataset.signature=signature;
   const label=element('span','Tags','tm-label');
   const form=element('form','','row tag-form');
+  form.noValidate=true;
   form.hidden=true;
   const input=element('input','','tm-input');
   input.placeholder='Tag name';
@@ -318,8 +320,8 @@ function renderTags(container,record,session=false) {
   quick.hidden=tags.includes('test');
   const cancel=element('button','Cancel','tm-btn tm-btn--sm tm-btn--ghost');
   cancel.type='button';
-  const add=element('button','+ Tag','tm-btn tm-btn--sm tag-add');
-  const hint=element('small','','tag-feedback');
+  const add=element('button','+ Tag','tm-btn tm-btn--sm tm-btn--ghost');
+  const hint=element('small','','tm-field__error tag-feedback');
   hint.setAttribute('role','status');
   let pending=false;
   async function change(tag,adding) {
@@ -354,7 +356,7 @@ function renderTags(container,record,session=false) {
   form.append(input,submit,quick,cancel);
   const chips=tags.map(tag=>{
     const chip=tagChip(tag);
-    const remove=element('button','×');
+    const remove=element('button','×','tm-chip__remove');
     remove.setAttribute('aria-label','Remove tag '+tag);
     remove.onclick=()=>change(tag,false);
     chip.append(remove);
@@ -362,14 +364,14 @@ function renderTags(container,record,session=false) {
   });
   if (inherited) {
     const chip=tagChip('test');
-    chip.title='Inherited from session';
+    chip.dataset.tmTip='Inherited from session';
     chips.push(chip);
   }
   container.replaceChildren(label,...chips,add,form,hint);
+  enhanceClearable(form);
 }
 async function copyValue(button,value) {
   if (!value) return;
-  const label=button.textContent;
   let copied=false;
   try {
     if (navigator.clipboard) {
@@ -382,9 +384,8 @@ async function copyValue(button,value) {
       copied=document.execCommand('copy');input.remove();
     }
   } catch {}
-  if (!copied) {window.prompt('Copy value',value);return;}
-  setText(button,'Copied');
-  setTimeout(()=>{if(button.textContent==='Copied') setText(button,label);},1500);
+  if (!copied) {await confirmDialog({title:'Copy value',body:value,confirm:'Close',cancel:'Cancel'});return;}
+  toast({tone:'success',title:'Copied',timeout:4000});
 }
 function accountLabel(record) {
   const id=record.account_id;
@@ -400,29 +401,50 @@ function duration(run) {
 let detailRun;
 setInterval(()=>{if (detailRun && !detailRun.finished_at) setText($('#duration-value'),duration(detailRun));},1000);
 function field(label,value) {
-  const box=element('div','','metadata-cell');
-  box.append(element('dt',label,'tm-label'),element('dd',value));
+  const box=element('div','');
+  box.append(element('dt',label,'tm-label'),element('dd',value,'tm-mono'));
   return box;
 }
+function badgeClass(state) {
+  const tones={DONE:'success',ACKED:'success',APPROVED:'success',ACTIVE:'success',
+    RUNNING:'info',WAKING:'info',READY_TO_WAKE:'info',FAILED:'danger',HUNG:'danger',
+    REVOKED:'danger',WAITING_QUOTA:'warning',HELD:'warning',PAUSED:'warning'};
+  return 'tm-badge tm-badge--'+(tones[state]||'pending');
+}
+function markState(state) {
+  if (['DONE','ACKED','APPROVED','ACTIVE'].includes(state)) return 'complete';
+  if (['FAILED','HUNG','REVOKED'].includes(state)) return 'error';
+  if (['WAITING_QUOTA','HELD','PAUSED'].includes(state)) return 'warning';
+  if (['READY_TO_WAKE','WAKING','RUNNING'].includes(state)) return 'active';
+  return 'pending';
+}
+function alertBox(title,body,tone) {
+  const box=element('div','','tm-alert'+(tone?' tm-alert--'+tone:''));
+  const icon=element('span','','tm-mark tm-icon');
+  icon.dataset.state=tone==='danger'?'error':tone==='warning'?'warning':'info';
+  icon.setAttribute('aria-hidden','true');
+  const content=element('div','');
+  content.append(element('div',title,'tm-alert__title'),element('div',body,'tm-alert__body'));
+  box.append(icon,content);
+  return {box,content};
+}
 function wakeBanner(wake) {
-  const box=element('div','','detail-card wake-banner '+(['READY_TO_WAKE','WAKING'].includes(wake.state)?'wake-ready':'wake-wait'));
-  const head=element('div','','row detail-section-head');
-  const info=element('div','','row');
-  info.append(element('strong','Wake · '+wake.state),element('span','event: '+wake.event_type+' · attempts: '+wake.attempts,'stamp'));
+  const tone=['WAITING_QUOTA','HELD'].includes(wake.state)?'warning':'neutral';
+  const {box,content}=alertBox('Wake · '+wake.state,'event: '+wake.event_type+' · attempts: '+wake.attempts,tone);
   const actions=element('div','','row');
+  if (wake.last_error) content.append(element('p',wake.last_error,'tm-mono tm-wrap-anywhere'));
+  if (wake.next_attempt_at && wake.state!=='ACKED') content.append(element('div','Next attempt: '+date(wake.next_attempt_at),'tm-meta tm-mono'));
   if (['WAITING_QUOTA','HELD','READY_TO_WAKE'].includes(wake.state)) {
     const button=element('button','Set account','tm-btn tm-btn--sm');
     button.onclick=()=>editAccount(wake);
     actions.append(button);
   }
   if (wake.state!=='ACKED') {
-    const button=element('button','Dismiss wake','tm-btn tm-btn--sm');
+    const button=element('button','Dismiss wake','tm-btn tm-btn--sm tm-btn--ghost');
     button.onclick=()=>dismissWake(wake);
     actions.append(button);
   }
-  head.append(info,actions);box.append(head);
-  if (wake.last_error) box.append(element('p',wake.last_error,'wake-error'));
-  if (wake.next_attempt_at && wake.state!=='ACKED') box.append(element('div','Next attempt: '+date(wake.next_attempt_at),'stamp'));
+  if (actions.children.length) content.append(actions);
   return box;
 }
 function showDetails(record) {
@@ -444,7 +466,8 @@ function showDetails(record) {
   if (identity) {
     setText($('#detail-name'),stepName(record));
     const badge=$('#detail-state');
-    setText(badge,state);badge.className='state '+tone(state);
+    setText($('#detail-state-label'),state);
+    badge.querySelector('.tm-mark').dataset.state=markState(state);
     $('#detail-exit').hidden=record.exit_code==null;
     setText($('#detail-exit'),'exit '+record.exit_code);
     $('#detail-step').hidden=!record.step;
@@ -468,9 +491,7 @@ function showDetails(record) {
   if (alertPane.dataset.signature!==signature) {
     alertPane.dataset.signature=signature;
     alertPane.replaceChildren(...alerts.map(([label,value])=>{
-      const box=element('div','','detail-card alert-banner');
-      box.append(element('strong',label),element('p',value));
-      return box;
+      return alertBox(label,value,label==='Failure'?'danger':'warning').box;
     }),...wakes.map(wakeBanner));
   }
   alertPane.hidden=!alerts.length && !wakes.length;
@@ -520,6 +541,7 @@ function editAccount(wake) {
   $('#account-input').select();
 }
 $('#account-cancel').onclick=()=>accountDialog.close();
+validateInline($('#account-form'));
 $('#account-form').onsubmit=event=>{
   event.preventDefault();
   const account=$('#account-input').value.trim();
@@ -544,7 +566,7 @@ async function changeWake(wake,action,body) {
 async function dismissWake(wake) {
   if (wakePending || wake.state==='ACKED') return;
   if (await confirmDialog({title:'Dismiss wake?',body:short(wake.id)+'. This stops further delivery attempts. The run is unchanged.',
-      confirm:'Dismiss wake',cancel:'Cancel'})) await changeWake(wake,'dismiss',{});
+      confirm:'Dismiss wake',cancel:'Cancel',danger:true})) await changeWake(wake,'dismiss',{});
 }
 async function approve() {
   const node = snapshot.nodes.find(n=>n.id===selected);
@@ -599,8 +621,8 @@ function makeCard(id) {
   card.dataset.id = id;
   const head = element('div','','tm-panel__head');
   const tags = element('div','','row');
-  if (view==='runs') tags.append(element('span','','state wait card-wake'));
-  tags.append(element('span','','state card-state'));
+  if (view==='runs') tags.append(element('span','','tm-badge card-wake'));
+  tags.append(element('span','','tm-badge card-state'));
   const heading=element('h2','','tm-panel__title');
   heading.append(detailsButton(id,'',view==='sessions'?'timeline-list':'detail'));
   head.append(heading,tags);
@@ -639,9 +661,9 @@ function drawList() {
     tags.replaceChildren(...tagsOf(record).map(tagChip));
     if (view==='runs' && record.started_at) tags.append(element('span',duration(record),'stamp duration'));
     const wakeBadge=card.querySelector('.card-wake');
-    if (wakeBadge) {wakeBadge.hidden=!record.wake_state || record.wake_state==='ACKED';setText(wakeBadge,record.wake_state||'');}
+    if (wakeBadge) {wakeBadge.hidden=!record.wake_state || record.wake_state==='ACKED';wakeBadge.className=badgeClass(record.wake_state)+' card-wake';setText(wakeBadge,record.wake_state||'');}
     const badge = card.querySelector('.card-state');
-    const cls = 'state card-state '+tone(state);
+    const cls = badgeClass(state)+' card-state';
     if (badge.className!==cls) badge.className = cls;
     setText(badge,state);
     const heading=card.querySelector('.card-select');
@@ -650,7 +672,7 @@ function drawList() {
     if (view==='sessions') {
       card.dataset.name=record.name;
       setText(heading,record.display_name || record.name);
-      heading.title=record.name;
+      heading.dataset.tmTip=record.name;
       setText(summary,[record.hostname,record.queue && 'Queue '+record.queue,record.run_count+(record.run_count===1?' run':' runs')].filter(Boolean).join(' · '));
     } else if (view==='nodes') {
       setText(heading,record.hostname);
@@ -769,7 +791,7 @@ function drawTimeline() {
   const {hostname,status,runs,events,dashboard_url} = sessionData;
   const title=$(sessionName?'h1':'#timeline-title');
   setText(title,sessionData.display_name || sessionData.name);
-  title.title=sessionData.name;
+  title.dataset.tmTip=sessionData.name;
   const activity=sessionData.activity || status;
   const meta=$('#session-meta');
   const suffix=[sessionData.queue && 'Queue '+sessionData.queue,runs.length+(runs.length===1?' run':' runs')].filter(Boolean).join(' · ');
@@ -812,8 +834,8 @@ function drawTimeline() {
       const name=[step,run.queue && 'Queue '+run.queue,label===step?null:label,short(run.run_id)].filter(Boolean).join(' · ');
       title.append(detailsButton(run.run_id,name));
       const badges=element('div','','row');
-      if (run.wake_state && run.wake_state!=='ACKED') badges.append(element('span',run.wake_state,'state wait'));
-      badges.append(element('span',run.state,'state '+tone(run.state)));
+      if (run.wake_state && run.wake_state!=='ACKED') badges.append(element('span',run.wake_state,badgeClass(run.wake_state)));
+      badges.append(element('span',run.state,badgeClass(run.state)));
       heading.append(title,badges);
       const body=element('div','','tm-panel__body');
       const summary=element('div','','step-summary');
@@ -888,7 +910,7 @@ function navigate() {
   $('#list').replaceChildren();
   $('#search').value = restore?.query ?? (returning ? overview?.query ?? '' : '');
   setText($('#message'),'');
-  $('h1').removeAttribute('title');
+  delete $('h1').dataset.tmTip;
   setText($('h1'),sessionName || labels[view]);
   document.title = 'Agent Angel · '+labels[view];
   for (const link of document.querySelectorAll('.tm-nav__item')) {
@@ -916,49 +938,49 @@ function navigate() {
     panel.animate([{transform:'translateX('+dx+'px)',opacity:.5},{transform:'none',opacity:1}],{duration:190,easing:'ease-out'});
   }
 }
+let finishedChart, finishedChartTheme, chartIndex=0, chartLabels=[], chartBins=[];
+const chartElement=$('#chart');
+new ResizeObserver(()=>finishedChart?.resize()).observe(chartElement);
+chartElement.onkeydown=event=>{
+  if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key) || !finishedChart) return;
+  event.preventDefault();
+  chartIndex=event.key==='Home'?0:event.key==='End'?23:Math.max(0,Math.min(23,chartIndex+(event.key==='ArrowRight'?1:-1)));
+  finishedChart.dispatchAction({type:'showTip',seriesIndex:0,dataIndex:chartIndex});
+  const counts=chartBins[chartIndex];
+  setText($('#chart-readout'),chartLabels[chartIndex]+' · Completed: '+counts[0]+' · Failed or hung: '+counts[1]+' · Stopped: '+counts[2]);
+};
 function drawChart(runs,now) {
-  const start = now - 86400;
-  const bins = Array.from({length:24}, () => [0,0,0]);
-  for (const r of runs) {
-    const bin = bins[Math.floor((r.finished_at-start)/3600)];
-    if (bin) bin[r.state==='DONE' ? 0 : r.state==='STOPPED' ? 2 : 1]++;
+  const start=now-86400;
+  chartBins=Array.from({length:24},()=>[0,0,0]);
+  for (const run of runs) {
+    const bin=chartBins[Math.floor((run.finished_at-start)/3600)];
+    if (bin) bin[run.state==='DONE'?0:run.state==='STOPPED'?2:1]++;
   }
-  const max = Math.max(...bins.map(([a,b,c]) => a+b+c));
-  const chart = $('#chart');
-
-  bins.forEach((counts,i) => {
-    let hour = chart.children[i];
-    if (!hour) {
-      hour = element('div','','hour');
-      hour.tabIndex = 0;
-      const stack = element('div','','stack');
-      for (const tone of ['good','bad','']) stack.append(element('i','',tone));
-      hour.append(stack,element('span',''));
-      chart.append(hour);
-    }
-    const label = clock.format((start+i*3600)*1000);
-    const tip = label+' · Completed: '+counts[0]+' · Failed or hung: '+counts[1]+' · Stopped: '+counts[2];
-    if (hour.dataset.tmTip !== tip) {
-      hour.dataset.tmTip = tip;
-      hour.setAttribute('aria-label',tip);
-    }
-    counts.forEach((n,j) => {
-      const bar = hour.firstChild.children[j];
-      const height = (100*n/(max||1)).toFixed(3);
-      if (bar.dataset.height !== height) {
-        bar.dataset.height = height;
-        bar.style.height = height+'%';
-      }
-    });
-    setText(hour.lastChild,i%2===0 ? label : '');
+  const empty=!chartBins.some(bin=>bin.some(Boolean));
+  chartElement.hidden=empty;
+  $('#chart-empty').hidden=!empty;
+  if (empty) {setText($('#chart-readout'),'');return;}
+  const theme=document.documentElement.dataset.tmTheme;
+  const tokens=readChartTokens();
+  if (!finishedChart || finishedChartTheme!==theme) {
+    finishedChart?.dispose();
+    echarts.registerTheme('agent-angel',createEChartsTheme(tokens));
+    finishedChart=echarts.init(chartElement,'agent-angel',{renderer:'svg'});
+    finishedChartTheme=theme;
+  }
+  chartLabels=chartBins.map((_,i)=>clock.format((start+i*3600)*1000));
+  finishedChart.resize();
+  finishedChart.setOption({
+    animation:false,
+    grid:{left:4,right:12,top:8,bottom:0,containLabel:true},
+    tooltip:{trigger:'axis',axisPointer:{type:'shadow'},renderMode:'richText'},
+    xAxis:{type:'category',data:chartLabels,axisLabel:{hideOverlap:true}},
+    yAxis:{type:'value',minInterval:1},
+    series:['Completed','Failed or hung','Stopped'].map((name,i)=>({
+      name,type:'bar',stack:'finished',data:chartBins.map(bin=>bin[i]),
+      itemStyle:{color:[tokens.success,tokens.danger,tokens.text3][i]}
+    }))
   });
-  const empty = chart.querySelector('p');
-  if (max) empty?.remove();
-  else if (!empty) {
-    const note = document.createElement('p');
-    note.append(element('span','No finished runs'));
-    chart.append(note);
-  }
 }
 function draw({nodes,runs,wakes},previous) {
   setText($('#time'), 'Last updated · '+clock.format(lastUpdated));
@@ -1040,6 +1062,7 @@ function setTheme(theme) {
   if (document.documentElement.dataset.tmTheme===theme) return;
   document.documentElement.dataset.tmTheme=theme;
   if (memoDialog.open && memoHtml!==undefined) renderMemo();
+  if (snapshot && view==='dashboard') drawChart(snapshot.runs,Math.floor(Date.now()/1000)+1);
 }
 function restoreSettings() {
   try {
