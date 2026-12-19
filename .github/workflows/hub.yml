@@ -1,0 +1,51 @@
+name: Publish angel-hub
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.*'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/hub.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-angel-hub
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: ghcr.io/hipotures/agent-angel-hub
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify Linux amd64 image
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:latest" .
+          version=$(docker run --rm "$IMAGE:latest" --version | awk '{print $2}')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "TAG=$version-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          cid=$(docker run -d -p 127.0.0.1:18080:8080 "$IMAGE:latest")
+          trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/healthz
+      - name: Push HomeStack build tag and latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE:latest" "$IMAGE:$TAG"
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
+          echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
