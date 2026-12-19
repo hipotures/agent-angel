@@ -90,8 +90,12 @@ header strong {font-size:13px}
 #identifiers {margin-block:12px}
 details {overflow-wrap:anywhere;color:var(--tm-text-2)}
 summary {font-weight:600;margin-bottom:8px}
-#steps {margin:24px 0 0 8px;padding:0 0 0 24px;border-left:2px solid var(--tm-line-2);list-style:none}
-#steps li {margin-bottom:20px;position:relative;overflow:visible;overflow-wrap:anywhere}
+#steps {margin:24px 0 0 8px;padding:0 0 0 26px;--step-gap:20px;list-style:none}
+#steps li {margin-bottom:var(--step-gap);position:relative;overflow:visible;overflow-wrap:anywhere}
+#steps li:not(:last-child)::after {
+  content:'';position:absolute;left:-27px;width:2px;background:var(--tm-line-2);
+  top:24px;bottom:calc(-12px - var(--step-gap) - 2 * var(--tm-bw-1));
+}
 #steps li::before {content:'';position:absolute;left:-32px;top:12px;width:12px;height:12px;border-radius:50%;background:var(--tm-accent);border:2px solid var(--tm-canvas)}
 #steps .tm-panel__head {flex-wrap:wrap}
 #steps .memo {font-size:15px}
