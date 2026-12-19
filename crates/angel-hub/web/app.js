@@ -12,7 +12,7 @@ const testsKey = 'agent-angel-show-tests';
 try { showTests.checked = localStorage.getItem(testsKey)==='true'; } catch {}
 showTests.onchange = () => {
   try { localStorage.setItem(testsKey,String(showTests.checked)); } catch {}
-  if (sessionName) {
+  if (timelineName) {
     resetTimeline();
     showDetails(null);
     $('#steps').replaceChildren();
@@ -246,19 +246,24 @@ async function approve() {
     if (view==='nodes' && selected===node.id) setText($('#message'),'Could not confirm approval. Check the node status.');
   } finally { approvalPending=false; }
 }
-function detailsButton(id,label='') {
+function detailsButton(id,label='',target='detail') {
   const button = element('button',label,'card-select');
-  button.setAttribute('aria-controls','detail');
+  button.setAttribute('aria-controls',target);
   button.onclick = () => {
+    if (target==='detail' && view==='sessions' && !sessionName) {
+      overview={name:timelineName,id:selected,query:$('#search').value,y:window.scrollY,top:$('#timeline-list').scrollTop,step:id};
+      location.hash='sessions/'+timelineName;
+      return;
+    }
     selected = id;
     setText($('#message'),'');
     drawList();
-    if (matchMedia('(max-width:899px)').matches) $('#detail').scrollIntoView();
+    if (matchMedia('(max-width:899px)').matches) document.getElementById(target).scrollIntoView();
   };
   return button;
 }
-function markSelected(card) {
-  const active=String(card.dataset.id===selected);
+function markSelected(card,id=selected) {
+  const active=String(card.dataset.id===id);
   if (card.getAttribute('aria-current')===active) return;
   card.setAttribute('aria-current',active);
   card.querySelector('.card-select').setAttribute('aria-pressed',active);
@@ -270,18 +275,14 @@ function makeCard(id) {
   const tags = element('div','','row');
   tags.append(element('span','TEST','test-tag'),element('span','','state'));
   const heading=element('h2','','tm-panel__title');
-  if (view!=='sessions') heading.append(detailsButton(id));
+  heading.append(detailsButton(id,'',view==='sessions'?'timeline-list':'detail'));
   head.append(heading,tags);
   const body = element('div','','tm-panel__body');
   const summary=element('p','');
   const title=element('p','','memo');
   title.hidden=view==='nodes';
   body.append(summary,title);
-  if (view==='sessions') {
-    body.append(element('button','Open timeline →','tm-btn tm-btn--sm tm-btn--ghost'));
-    card.classList.add('session-card');
-    card.onclick=()=>{location.hash='sessions/'+encodeURIComponent(card.dataset.name);};
-  } else if (view==='runs' || view==='wakes') {
+  if (view==='runs' || view==='wakes') {
     body.append(element('span','','session-link'));
   }
   card.append(head,body);
@@ -297,7 +298,7 @@ function drawList() {
   const records = (snapshot?.[view] ?? []).filter(row=>!query || matches(row,columns[view]) || matchingSessions?.has(row.id));
   const list = $('#list');
   const existing = new Map(Array.from(list.children,card=>[card.dataset.id,card]));
-  const current = view==='sessions' ? null : records.find(r=>keyOf(r)===selected) ?? records[0];
+  const current = records.find(r=>keyOf(r)===selected) ?? records[0];
   if (selected!==(current && keyOf(current))) setText($('#message'),'');
   selected = current && keyOf(current);
   records.forEach((record,i)=>{
@@ -312,7 +313,7 @@ function drawList() {
     const cls = 'state '+tone(state);
     if (badge.className!==cls) badge.className = cls;
     setText(badge,state);
-    const heading=card.querySelector(view==='sessions'?'h2':'.card-select');
+    const heading=card.querySelector('.card-select');
     const summary=card.querySelector('p');
     if (view!=='nodes') setText(card.querySelector('.memo'),record.memo_title || '—');
     if (view==='sessions') {
@@ -328,21 +329,44 @@ function drawList() {
       setText(summary,view==='runs' ? [record.hostname,date(record.started_at),record.fail_reason].filter(Boolean).join(' · ') :
         [record.hostname,record.account_id,record.last_error || record.event_type,'Attempts: '+record.attempts].filter(Boolean).join(' · '));
     }
-    if (view!=='sessions') markSelected(card);
+    markSelected(card);
   });
   for (const card of existing.values()) card.remove();
   setText($('#empty'),view==='sessions' && !sessionsAvailable ? 'Update Angel Hub to view sessions.' : records.length ? '' : !snapshot ? 'No data' : query ? 'No matching records' : 'No records yet');
-  showDetails(current);
+  if (view==='sessions') {
+    showDetails(null);
+    selectTimeline(current?.name || '');
+  } else showDetails(current);
 }
 let sessionsAvailable=true;
-let sessionName = '', sessionData, timelineRequest;
+let sessionName = '', timelineName = '', sessionData, timelineRequest, overview;
+function selectTimeline(name) {
+  $('#timeline-list').hidden=!name;
+  $('#back-sessions').hidden=!sessionName;
+  $('#timeline-title').hidden=!!sessionName;
+  setText($('#timeline-title'),name);
+  if (name!==timelineName) {
+    if (!sessionName) overview=null;
+    resetTimeline();
+    timelineName=name;
+    $('#steps').replaceChildren();
+    $('#timeline-list').scrollTop=0;
+    $('#charts').hidden=true;
+    setText($('#session-meta'),'');
+    if (name) {
+      sessionData=timelinePreview();
+      loadTimeline();
+    }
+  }
+  if (name) drawTimeline();
+}
 function resetTimeline() {
   timelineRequest?.abort();
   timelineRequest = null;
   sessionData = null;
 }
 function timelinePreview() {
-  const session = snapshot?.sessions.find(row=>row.name===sessionName);
+  const session = snapshot?.sessions.find(row=>row.name===timelineName);
   if (!session) return null;
   const runs = snapshot.runs.filter(run=>run.session_id===session.id);
   if (!runs.length || runs.length!==session.run_count) return null;
@@ -350,7 +374,7 @@ function timelinePreview() {
   return {...session,runs:runs.reverse(),events:[]};
 }
 async function loadTimeline() {
-  const name = sessionName;
+  const name = timelineName;
   const includeTests = showTests.checked;
   if (timelineRequest) return;
   const controller = new AbortController();
@@ -361,14 +385,14 @@ async function loadTimeline() {
       {cache:'no-store',signal:controller.signal});
     if (!response.ok) throw Error();
     const data = await response.json();
-    if (sessionName!==name || timelineRequest!==controller || showTests.checked!==includeTests) return;
+    if (timelineName!==name || timelineRequest!==controller || showTests.checked!==includeTests) return;
     setText($('#timeline-note'),'');
     if (JSON.stringify(data)!==JSON.stringify(sessionData) || !$('#steps').children.length) {
       sessionData = data;
       drawTimeline();
     }
   } catch {
-    if (name===sessionName && controller===timelineRequest) {
+    if (name===timelineName && controller===timelineRequest) {
       setText($('#timeline-note'),sessionData?'Timeline may be out of date.':'Session unavailable with the current filters.');
     }
   } finally {
@@ -409,7 +433,7 @@ function drawTimeline() {
   const charts=$('#charts');
   charts.hidden=!dashboard_url;
   if (dashboard_url) charts.href=dashboard_url;
-  const query=$('#search').value.trim().toLowerCase();
+  const query=sessionName ? $('#search').value.trim().toLowerCase() : '';
   const list=$('#steps');
   const previous = new Map(Array.from(list.children,li=>[li.dataset.id,li]));
   const grouped=new Map();
@@ -452,32 +476,40 @@ function drawTimeline() {
     index++;
   }
   for(const stale of previous.values()) stale.remove();
-  selected=current?.run_id;
-  for (const item of list.children) markSelected(item);
-  showDetails(current);
-  showEvents(grouped.get(selected) ?? []);
+  if (sessionName) {
+    selected=current?.run_id;
+    if (overview?.name===sessionName) overview.step=selected;
+  }
+  for (const item of list.children) markSelected(item,sessionName ? selected : overview?.step ?? null);
+  if (sessionName) {
+    showDetails(current);
+    showEvents(grouped.get(selected) ?? []);
+  }
   setText($('#timeline-note'),index?'':'No matching runs');
 }
 
 function navigate() {
   const [name,slug] = location.hash.slice(1).split('/');
+  const previousSession=sessionName;
+  const fromList=view==='sessions' && !sessionName;
   sessionName = name==='sessions' && /^[a-zA-Z0-9_-]{1,80}$/.test(slug||'') ? slug : '';
-  resetTimeline();
+  const returning=previousSession && name==='sessions' && !sessionName;
+  const entering=fromList && sessionName && timelineName===sessionName;
+  const panel=$('#timeline-list');
+  const oldLeft=panel.getBoundingClientRect().left;
   memoActions(null);
-  if (sessionName) sessionData = timelinePreview();
-  $('#steps').replaceChildren();
-  $('#timeline').hidden=!sessionName;
-  $('#timeline-list').hidden=!sessionName;
   $('#records').hidden=!!sessionName;
   $('#step-events').hidden=true;
   $('#workspace').classList.toggle('sessions',name==='sessions' && !sessionName);
-  $('#charts').hidden=true;
-  setText($('#session-meta'),'');
   view = Object.hasOwn(labels,name) ? name : 'dashboard';
-  selected = undefined;
+  if (view!=='sessions') {
+    overview=null;
+    selectTimeline('');
+  }
+  selected=entering ? overview?.step : returning ? overview?.id ?? sessionData?.id : undefined;
   $('#actions').replaceChildren();
   $('#list').replaceChildren();
-  $('#search').value = '';
+  $('#search').value = returning ? overview?.query ?? '' : '';
   setText($('#message'),'');
   setText($('h1'),sessionName || labels[view]);
   document.title = 'Agent Angel · '+labels[view];
@@ -488,10 +520,22 @@ function navigate() {
   $('#dashboard').hidden = view!=='dashboard';
   $('#filter').hidden = view==='dashboard';
   $('#workspace').hidden = view==='dashboard';
-  if (sessionName) loadTimeline();
-  if (snapshot) draw(snapshot);
-  else if (sessionName) drawTimeline();
-  window.scrollTo(0,0);
+  if (sessionName) selectTimeline(sessionName);
+  else if (snapshot) draw(snapshot);
+  window.scrollTo(0,returning ? overview?.y ?? 0 : 0);
+  if (returning) {
+    panel.scrollTop=overview?.top ?? 0;
+    $('#steps [aria-current=true] button')?.focus({preventScroll:true});
+  }
+  if (entering) {
+    const active=$('#steps [aria-current=true]');
+    if (matchMedia('(max-width:899px)').matches) $('#detail').scrollIntoView();
+    else active?.scrollIntoView({block:'nearest'});
+  }
+  if ((entering || returning) && matchMedia('(min-width:900px) and (prefers-reduced-motion:no-preference)').matches) {
+    const dx=oldLeft-panel.getBoundingClientRect().left;
+    panel.animate([{transform:'translateX('+dx+'px)',opacity:.5},{transform:'none',opacity:1}],{duration:190,easing:'ease-out'});
+  }
 }
 function drawChart(runs,now) {
   const start = now - 86400;
@@ -593,7 +637,7 @@ async function refresh() {
     lastUpdated = Date.now();
     draw(snapshot,previous);
     setStatus('live','Connected');
-    if (sessionName) await loadTimeline();
+    if (timelineName) await loadTimeline();
   } catch {
     setStatus('error',snapshot ? 'Data out of date' : 'Connection failed');
     if (!snapshot) drawList();
@@ -602,6 +646,12 @@ async function refresh() {
     timer = setTimeout(refresh,showTests.checked===includeTests ? 5000 : 0);
   }
 }
+$('#back-sessions').onclick=event=>{
+  if (overview?.name===sessionName && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    history.back();
+  }
+};
 window.addEventListener('hashchange', navigate);
 $('#refresh').onclick = refresh;
 $('#search').oninput = drawList;
