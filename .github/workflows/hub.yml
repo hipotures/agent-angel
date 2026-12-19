@@ -35,11 +35,11 @@ jobs:
             -t "$IMAGE:latest" .
           version=$(docker run --rm "$IMAGE:latest" --version | awk '{print $2}')
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "TAG=$version-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "TAG=$version" >> "$GITHUB_ENV"
           cid=$(docker run -d -p 127.0.0.1:18080:8080 "$IMAGE:latest")
           trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
           curl --retry 10 --retry-all-errors --max-time 3 --retry-delay 1 -fsS http://127.0.0.1:18080/healthz
-      - name: Push HomeStack build tag and latest
+      - name: Push Cargo version tag and latest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -187,7 +187,7 @@ the Hub before copying the database. The health check is `GET /healthz`.
 [GitHub Actions](https://github.com/hipotures/agent-angel/actions/workflows/hub.yml)
 builds a Linux amd64 image on code changes to `main` and on manual runs.
 After checking `/healthz`, the workflow publishes the image to GHCR with the
-tags `latest` and `<Cargo version>-<workflow run number>`. HomeStack selects
+tags `latest` and `<Cargo version>` (`MAJOR.MINOR.PATCH`). HomeStack selects
 numeric versions.
 
 On first publication, check the [package visibility](https://github.com/users/hipotures/packages/container/agent-angel-hub/settings).

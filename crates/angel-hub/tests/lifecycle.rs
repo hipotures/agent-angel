@@ -238,9 +238,13 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .text()
         .await?;
     assert!(page.contains("Agent Angel"));
+    assert!(
+        page.contains(r#"rel="icon" type="image/svg+xml" sizes="any" href="/assets/favicon.svg""#)
+    );
     for (asset, mime) in [
         ("app.js", "text/javascript"),
         ("app.css", "text/css"),
+        ("favicon.svg", "image/svg+xml"),
         ("vendor/the-mechanics/the-mechanics.css", "text/css"),
         ("vendor/the-mechanics/the-mechanics.js", "text/javascript"),
         (

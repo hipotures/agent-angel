@@ -21,6 +21,7 @@ async fn asset(Path(path): Path<String>) -> Response {
     };
     let mime = match file.path().extension().and_then(|s| s.to_str()) {
         Some("css") => "text/css",
+        Some("svg") => "image/svg+xml",
         Some("js") => "text/javascript",
         Some("woff2") => "font/woff2",
         _ => "text/plain; charset=utf-8",
