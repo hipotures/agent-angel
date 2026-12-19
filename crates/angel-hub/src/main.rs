@@ -276,18 +276,28 @@ const RUNS_SQL: &str = "SELECT json_object(
     FROM runs r JOIN nodes n ON n.id=r.compute_node_id JOIN sessions s ON s.id=r.session_id
     WHERE (?1 IS NULL OR r.id=?1) AND (?2 IS NULL OR n.id=?2) AND (?3 IS NULL OR r.session_id=?3)
     AND (?5 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0)) ORDER BY r.rowid DESC LIMIT ?4";
-async fn run(h: State<Hub>, Path(id): Path<String>) -> Api {
+async fn run(h: State<Hub>, Path(id): Path<String>) -> Result<Response, ErrApi> {
     let Json(v) = list(
-        h,
+        h.clone(),
         Path("runs".into()),
         Query(Params::from([("id".into(), id)])),
     )
     .await?;
-    Ok(Json(
-        v.get(0)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("unknown run"))?,
-    ))
+    let mut row = v
+        .get(0)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("unknown run"))?;
+    // Only the single-run endpoint exposes argv. Match the node's resume fallback.
+    let argv = scalar::<_, Option<String>>(
+        "SELECT CASE WHEN json_extract(spec,'$.continued_from') IS NOT NULL
+            THEN coalesce(json_extract(spec,'$.resume_cmd'),json_extract(spec,'$.command'))
+            ELSE json_extract(spec,'$.command') END FROM runs WHERE id=?",
+    )
+    .bind(row["run_id"].as_str())
+    .fetch_one(&h.db)
+    .await?;
+    row["command"] = json!(argv.as_deref().map(parse::<Vec<String>>).transpose()?);
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")], Json(row)).into_response())
 }
 async fn control(
     State(h): State<Hub>,

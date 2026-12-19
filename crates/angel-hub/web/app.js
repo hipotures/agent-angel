@@ -196,8 +196,65 @@ async function requestMemo(download) {
 previewMemo.onclick=()=>requestMemo(false);
 downloadMemo.onclick=()=>requestMemo(true);
 
+const commandPanel=$('#run-command'), commandText=$('#command-text'), copyCommand=$('#copy-command');
+let commandRequest, copyTimer;
+function shellArgument(arg,index) {
+  // A bare first word can be interpreted as a shell keyword or assignment.
+  const keyword=/^(if|then|else|elif|fi|do|done|case|esac|while|until|for|in|time|function|select|coproc)$/;
+  if (/^[A-Za-z0-9_@%+,./:=-]+$/.test(arg) && (index || (!arg.includes('=') && !keyword.test(arg)))) return arg;
+  return "'"+arg.replaceAll("'","'\\''")+"'";
+}
+async function showCommand(runId) {
+  if (commandPanel.dataset.run===(runId || '')) return;
+  commandRequest?.abort();
+  clearTimeout(copyTimer);
+  commandPanel.dataset.run=runId || '';
+  commandPanel.hidden=!runId;
+  copyCommand.disabled=true;
+  setText(copyCommand,'Copy');
+  setText(commandText,runId?'Loading…':'');
+  if (!runId) return;
+  const controller=new AbortController();
+  commandRequest=controller;
+  const timeout=setTimeout(()=>controller.abort(),5000);
+  try {
+    const response=await fetch('/api/v1/runs/'+encodeURIComponent(runId),{cache:'no-store',signal:controller.signal});
+    if (!response.ok) throw Error();
+    const {command}=await response.json();
+    if (controller!==commandRequest) return;
+    if (!Array.isArray(command) || !command.length || !command.every(s=>typeof s==='string')) throw Error();
+    setText(commandText,command.map(shellArgument).join(' '));
+    copyCommand.disabled=false;
+  } catch {
+    if (controller===commandRequest) setText(commandText,'Command unavailable');
+  } finally {clearTimeout(timeout);}
+}
+copyCommand.onclick=async ()=>{
+  const id=commandPanel.dataset.run;
+  let copied=false;
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(commandText.textContent);
+      copied=true;
+    } else {
+      // LAN previews served over HTTP do not have the Clipboard API.
+      const selection=window.getSelection();
+      selection.selectAllChildren(commandText);
+      copied=document.execCommand('copy');
+      if (copied) selection.removeAllRanges();
+    }
+  } catch {}
+  if (id!==commandPanel.dataset.run) return;
+  if (!copied) window.getSelection().selectAllChildren(commandText);
+  setText(copyCommand,copied?'Copied':'Copy manually');
+  clearTimeout(copyTimer);
+  copyTimer=setTimeout(()=>setText(copyCommand,'Copy'),2000);
+};
+
 function showDetails(record) {
-  memoActions(view==='runs' || sessionName ? record : null);
+  const run=view==='runs' || sessionName ? record : null;
+  memoActions(run);
+  showCommand(run?.run_id);
   const detail = $('#detail');
   detail.hidden = !record;
   if (!record) return;

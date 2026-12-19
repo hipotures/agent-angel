@@ -430,6 +430,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     next.session.session_dir = "/other".into();
     next.session.id = SessionId::random();
     next.run_name = None;
+    next.continued_from = Some(spec.id);
     next.memo_title = "Check the second sample".into();
     next.id = RunId::random();
     next.is_test = true;
@@ -488,6 +489,16 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .json::<Value>()
         .await?;
     assert_eq!(status["run_id"], spec.id.to_string());
+    assert_eq!(status["command"], serde_json::json!(spec.command));
+    assert!(data["runs"][0].get("command").is_none());
+    let resumed = client
+        .get(format!("{api}/runs/{}", next.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(resumed["command"], serde_json::json!(next.resume_cmd));
     client
         .post(format!("{api}/events"))
         .json(&Event {

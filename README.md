@@ -46,6 +46,12 @@ Pierwsza linia memo.md ma zawierać jednozdaniowy cel kroku do 256 znaków.
 Daemon pomija puste linie, usuwa początkowe `# ` i skraca tytuł do 256 znaków.
 Hub zapisuje tytuł, ścieżkę i SHA-256 pliku. Treść pozostaje na węźle.
 
+Pole **Command** w Details pokazuje program i argumenty wybranego kroku.
+Przy wznowieniu uwzględnia `resume_cmd`, jeśli je podano. Przycisk **Copy**
+kopiuje polecenie z cytowaniem dla powłoki POSIX. Polecenie nie zawiera
+zmiennych środowiska ani konfiguracji piaskownicy. Argumenty są dostępne
+dla klientów API Huba, więc nie przekazuj w nich sekretów.
+
 Przyciski **Preview memo** i **Download memo** w Details pobierają bieżący
 plik z zatwierdzonego węzła przez WebSocket. Jeśli SHA-256 różni się od
 zapisanego przy uruchomieniu, dashboard pokazuje ostrzeżenie przed pobraniem.
@@ -241,7 +247,7 @@ wymaga Pangolin i zablokowania bezpośredniego dostępu do portu Huba.
 | GET /api/v1/sessions/{name} | nazwa lub ID | Sesja, kroki, alarmy i wybudzenia |
 | POST /api/v1/sessions/{name}/close | `{}` | Zamknięta sesja |
 | GET /api/v1/memos/{id} | pełny UUID uruchomienia | bieżące memo (text, html, changed), bez cache |
-| GET /api/v1/runs/{id} | nazwa lub ID | RunStatus i metadane memo |
+| GET /api/v1/runs/{id} | nazwa lub ID | RunStatus, metadane memo i tablica argumentów `command` |
 
 Węzeł zachowuje UUID w `~/.local/state/agent-angel/node_id`. Po połączeniu
 wysyła `HELLO` i odbiera `STATUS`. Tylko zatwierdzony węzeł otrzymuje polecenia.

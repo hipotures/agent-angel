@@ -126,3 +126,6 @@ summary {font-weight:600;margin-bottom:8px}
 #memo-preview {--tm-dialog-w:min(52rem,calc(100vw - 2rem))}
 #memo-preview iframe {display:block;border:0;width:100%;height:60dvh}
 #memo-warning {margin:0 0 12px}
+#run-command {margin-bottom:14px}
+#run-command .row {justify-content:space-between}
+#command-text {display:block;padding:10px 12px;background:var(--tm-canvas);white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--tm-font-mono)}
