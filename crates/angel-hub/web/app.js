@@ -74,11 +74,22 @@ function dashboardMemo(el,title) {
   if (chars.length<=60) delete el.dataset.tmTip;
   else if (el.dataset.tmTip!==full) el.dataset.tmTip = full;
 }
-function sessionLink(el,name) {
+function plainClick(event) {
+  return !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button===0;
+}
+function sessionLink(el,name,record) {
   if (!name) {setText(el,'—');return;}
   if (el.firstElementChild?.textContent===name) return;
   const link=element('a',name);
   link.href='#sessions/'+encodeURIComponent(name);
+  if (record) link.onclick=event=>{
+    if (!plainClick(event)) return;
+    event.preventDefault();
+    const origin={view,id:keyOf(record),step:record.run_id,query:$('#search').value,
+      y:window.scrollY,detailTop:selected===keyOf(record) ? $('#detail').scrollTop : 0};
+    history.pushState({origin},'',link.href);
+    navigate();
+  };
   el.replaceChildren(link);
 }
 let view = 'nodes', snapshot, timer, refreshing = false;
@@ -324,7 +335,7 @@ function drawList() {
       setText(heading,record.hostname);
       setText(summary,'Last seen · '+date(record.last_seen_at));
     } else {
-      sessionLink(card.querySelector('.session-link'),record.session_name);
+      sessionLink(card.querySelector('.session-link'),record.session_name,record);
       setText(heading,stepName(record)+' · '+short(record.run_id));
       setText(summary,view==='runs' ? [record.hostname,date(record.started_at),record.fail_reason].filter(Boolean).join(' · ') :
         [record.hostname,record.account_id,record.last_error || record.event_type,'Attempts: '+record.attempts].filter(Boolean).join(' · '));
@@ -339,10 +350,14 @@ function drawList() {
   } else showDetails(current);
 }
 let sessionsAvailable=true;
+let timelineOrigin, revealStep=false;
 let sessionName = '', timelineName = '', sessionData, timelineRequest, overview;
 function selectTimeline(name) {
   $('#timeline-list').hidden=!name;
-  $('#back-sessions').hidden=!sessionName;
+  const back=$('#back-sessions');
+  back.hidden=!sessionName;
+  back.href='#'+(timelineOrigin?.view ?? 'sessions');
+  setText(back.querySelector('span'),timelineOrigin ? labels[timelineOrigin.view] : 'All sessions');
   $('#timeline-title').hidden=!!sessionName;
   setText($('#timeline-title'),name);
   if (name!==timelineName) {
@@ -484,6 +499,11 @@ function drawTimeline() {
   if (sessionName) {
     showDetails(current);
     showEvents(grouped.get(selected) ?? []);
+    if (revealStep && current) {
+      revealStep=false;
+      if (matchMedia('(max-width:899px)').matches) $('#detail').scrollIntoView();
+      else $('#steps [aria-current=true]')?.scrollIntoView({block:'nearest'});
+    }
   }
   setText($('#timeline-note'),index?'':'No matching runs');
 }
@@ -491,8 +511,10 @@ function drawTimeline() {
 function navigate() {
   const [name,slug] = location.hash.slice(1).split('/');
   const previousSession=sessionName;
+  const restore=previousSession && timelineOrigin?.view===name ? timelineOrigin : null;
   const fromList=view==='sessions' && !sessionName;
   sessionName = name==='sessions' && /^[a-zA-Z0-9_-]{1,80}$/.test(slug||'') ? slug : '';
+  timelineOrigin=sessionName ? history.state?.origin : null;
   const returning=previousSession && name==='sessions' && !sessionName;
   const entering=fromList && sessionName && timelineName===sessionName;
   const panel=$('#timeline-list');
@@ -506,10 +528,11 @@ function navigate() {
     overview=null;
     selectTimeline('');
   }
-  selected=entering ? overview?.step : returning ? overview?.id ?? sessionData?.id : undefined;
+  selected=restore?.id ?? timelineOrigin?.step ?? (entering ? overview?.step : returning ? overview?.id ?? sessionData?.id : undefined);
+  revealStep=!!(entering || timelineOrigin);
   $('#actions').replaceChildren();
   $('#list').replaceChildren();
-  $('#search').value = returning ? overview?.query ?? '' : '';
+  $('#search').value = restore?.query ?? (returning ? overview?.query ?? '' : '');
   setText($('#message'),'');
   setText($('h1'),sessionName || labels[view]);
   document.title = 'Agent Angel · '+labels[view];
@@ -520,17 +543,18 @@ function navigate() {
   $('#dashboard').hidden = view!=='dashboard';
   $('#filter').hidden = view==='dashboard';
   $('#workspace').hidden = view==='dashboard';
+  window.scrollTo(0,0);
   if (sessionName) selectTimeline(sessionName);
   else if (snapshot) draw(snapshot);
-  window.scrollTo(0,returning ? overview?.y ?? 0 : 0);
+  if (restore) {
+    window.scrollTo(0,restore.y);
+    $('#detail').scrollTop=restore.detailTop;
+    $('#list [aria-current=true] .session-link a')?.focus({preventScroll:true});
+  }
   if (returning) {
+    window.scrollTo(0,overview?.y ?? 0);
     panel.scrollTop=overview?.top ?? 0;
     $('#steps [aria-current=true] button')?.focus({preventScroll:true});
-  }
-  if (entering) {
-    const active=$('#steps [aria-current=true]');
-    if (matchMedia('(max-width:899px)').matches) $('#detail').scrollIntoView();
-    else active?.scrollIntoView({block:'nearest'});
   }
   if ((entering || returning) && matchMedia('(min-width:900px) and (prefers-reduced-motion:no-preference)').matches) {
     const dx=oldLeft-panel.getBoundingClientRect().left;
@@ -647,7 +671,7 @@ async function refresh() {
   }
 }
 $('#back-sessions').onclick=event=>{
-  if (overview?.name===sessionName && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+  if ((timelineOrigin || overview?.name===sessionName) && plainClick(event)) {
     event.preventDefault();
     history.back();
   }
