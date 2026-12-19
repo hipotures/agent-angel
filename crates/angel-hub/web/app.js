@@ -14,6 +14,7 @@ showTests.onchange = () => {
   try { localStorage.setItem(testsKey,String(showTests.checked)); } catch {}
   if (sessionName) {
     resetTimeline();
+    showDetails(null);
     $('#steps').replaceChildren();
     setText($('#session-meta'),'');
     $('#charts').hidden=true;
@@ -123,21 +124,22 @@ function showDetails(record) {
   const detail = $('#detail');
   detail.hidden = !record;
   if (!record) return;
+  const fieldsView = sessionName ? 'runs' : view;
   const fields = detail.querySelector('dl');
-  if (detail.dataset.view !== view) {
-    detail.dataset.view = view;
+  if (detail.dataset.view !== fieldsView) {
+    detail.dataset.view = fieldsView;
     fields.replaceChildren();
-    for (const label of Object.values(columns[view])) {
+    for (const label of Object.values(columns[fieldsView])) {
       fields.append(element('dt',label,'tm-label'),element('dd',''));
     }
   }
   const ids = $('#identifiers');
   const raw = Object.entries(record).filter(([k,v])=>v && ['id','run_id','session_id','node_id','memo_sha256'].includes(k));
   const singleKey = raw.length===1 ? raw[0][0] : null;
-  Object.keys(columns[view]).forEach((key,i)=>{
+  Object.keys(columns[fieldsView]).forEach((key,i)=>{
     setText(fields.children[2*i+1],key===singleKey ? record[key] : display(record,key));
   });
-  ids.hidden = !raw.length || (singleKey!==null && Object.hasOwn(columns[view],singleKey));
+  ids.hidden = !raw.length || (singleKey!==null && Object.hasOwn(columns[fieldsView],singleKey));
   const signature = JSON.stringify(raw);
   if (ids.dataset.signature!==signature) {
     detail.scrollTop=0;
@@ -178,6 +180,16 @@ async function approve() {
     if (view==='nodes' && selected===node.id) setText($('#message'),'Could not confirm approval. Check the node status.');
   } finally { approvalPending=false; }
 }
+function detailsButton(id) {
+  const button = element('button','Details','tm-btn tm-btn--sm tm-btn--ghost');
+  button.onclick = () => {
+    selected = id;
+    setText($('#message'),'');
+    drawList();
+    if (matchMedia('(max-width:899px)').matches) $('#detail').scrollIntoView();
+  };
+  return button;
+}
 function makeCard(id) {
   const card = element('article','','tm-panel');
   card.dataset.id = id;
@@ -186,13 +198,7 @@ function makeCard(id) {
   tags.append(element('span','TEST','test-tag'),element('span','','state'));
   head.append(element('h2','','tm-panel__title'),tags);
   const body = element('div','','tm-panel__body');
-  const button = element('button','Details','tm-btn tm-btn--sm tm-btn--ghost');
-  button.onclick = () => {
-    selected = id;
-    setText($('#message'),'');
-    drawList();
-    if (matchMedia('(max-width:899px)').matches) $('#detail').scrollIntoView();
-  };
+  const button = detailsButton(id);
   const summary=element('p','');
   const title=element('p','','memo');
   title.hidden=view==='nodes';
@@ -299,14 +305,17 @@ async function loadTimeline() {
   }
 }
 function updateEvents(item,history) {
-  const summary=item.querySelector('summary');
-  const events=item.querySelector('.events');
+  const summary=item.querySelector('.event-count');
   const counts=['ALERT','WAKE'].map(kind=>{
     const count=history.filter(event=>event.kind===kind).length;
     return count ? count+' '+kind+(count===1?'':'S') : '';
   }).filter(Boolean);
-  setText(summary,['Details',...counts].join(' · '));
+  setText(summary,counts.join(' · '));
   summary.classList.toggle('bad',history.some(event=>event.kind==='ALERT'));
+}
+function showEvents(history) {
+  const events=$('#step-events');
+  events.hidden=!history.length;
   history.forEach((event,i)=>{
     const alert=event.kind==='ALERT';
     const text=alert ? [event.code,event.summary] : [event.cause,event.state];
@@ -319,6 +328,7 @@ function updateEvents(item,history) {
 const stepContent = new WeakMap();
 function drawTimeline() {
   if (!sessionData) {
+    showDetails(null);
     setText($('#timeline-note'),'Loading session…');
     return;
   }
@@ -335,12 +345,13 @@ function drawTimeline() {
     if (!grouped.has(event.run_id)) grouped.set(event.run_id,[]);
     grouped.get(event.run_id).push(event);
   }
-  let index=0;
+  let index=0, current;
   for (const run of runs) {
     const history=grouped.get(run.run_id) ?? [];
     const words=[run.session_name,run.run_name,run.hostname,run.memo_title,run.state,run.run_id,
       ...history.flatMap(e=>[e.kind,e.code,e.summary,e.state,e.cause])];
     if (query && !words.join(' ').toLowerCase().includes(query)) continue;
+    if (!current || run.run_id===selected) current=run;
     const old=previous.get(run.run_id);
     previous.delete(run.run_id);
     const signature=JSON.stringify([run,zonePicker.value]);
@@ -357,24 +368,23 @@ function drawTimeline() {
       body.append(element('div',[date(run.started_at || run.created_at),run.finished_at && '→ '+date(run.finished_at)].filter(Boolean).join(' '),'stamp'),
         element('p',run.memo_title || 'No memo title','memo'));
       if (run.fail_reason) body.append(element('p',run.fail_reason,'bad'));
-      const details=element('details','');
-      details.append(element('summary','Details'),element('div','Run ID · '+run.run_id));
-      if (run.memo_path) details.append(element('div',run.memo_path));
-      if (run.memo_sha256) details.append(element('div','SHA-256 · '+run.memo_sha256));
-      details.append(element('div','','events'));
-      body.append(details);
+      body.append(detailsButton(run.run_id),element('span','','event-count'));
       item.append(heading,body);
       stepContent.set(item,signature);
-      if (old) {
-        details.open=old.querySelector('details').open;
-        old.replaceWith(item);
-      }
+      if (old) old.replaceWith(item);
     }
     if (list.children[index]!==item) list.insertBefore(item,list.children[index] ?? null);
     updateEvents(item,history);
     index++;
   }
   for(const stale of previous.values()) stale.remove();
+  selected=current?.run_id;
+  for (const item of list.children) {
+    const active=String(item.dataset.id===selected);
+    if (item.getAttribute('aria-current')!==active) item.setAttribute('aria-current',active);
+  }
+  showDetails(current);
+  showEvents(grouped.get(selected) ?? []);
   setText($('#timeline-note'),index?'':'No matching runs');
 }
 
@@ -385,7 +395,10 @@ function navigate() {
   if (sessionName) sessionData = timelinePreview();
   $('#steps').replaceChildren();
   $('#timeline').hidden=!sessionName;
-  $('#workspace').classList.toggle('sessions',name==='sessions');
+  $('#timeline-list').hidden=!sessionName;
+  $('#records').hidden=!!sessionName;
+  $('#step-events').hidden=true;
+  $('#workspace').classList.toggle('sessions',name==='sessions' && !sessionName);
   $('#charts').hidden=true;
   setText($('#session-meta'),'');
   view = Object.hasOwn(labels,name) ? name : 'dashboard';
@@ -402,7 +415,7 @@ function navigate() {
   }
   $('#dashboard').hidden = view!=='dashboard';
   $('#filter').hidden = view==='dashboard';
-  $('#workspace').hidden = view==='dashboard' || !!sessionName;
+  $('#workspace').hidden = view==='dashboard';
   if (sessionName) loadTimeline();
   if (snapshot) draw(snapshot);
   else if (sessionName) drawTimeline();

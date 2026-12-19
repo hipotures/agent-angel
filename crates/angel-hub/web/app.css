@@ -49,10 +49,10 @@ header .tm-btn {font-size:12px;padding:5px}
 #list {display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
 #list .tm-panel__head {gap:12px;flex-wrap:wrap}
 #list .tm-panel__title {min-width:0}
-#list [aria-current=true] {border-color:var(--tm-accent)}
-#list [aria-current=true] .tm-panel__head {background:var(--tm-select-bg)}
+#workspace [aria-current=true] {border-color:var(--tm-accent)}
+#workspace [aria-current=true] .tm-panel__head {background:var(--tm-select-bg)}
 #list p {margin:0 0 10px;color:var(--tm-text-2)}
-#workspace:not(.sessions) #list .memo {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#workspace:not(.sessions) .memo {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(min-width:900px){
   #detail {position:sticky;top:calc(var(--tm-topbar-h) + 12px);max-height:calc(100dvh - var(--tm-topbar-h) - 24px);overflow-y:auto}
 }
@@ -90,7 +90,8 @@ header strong {font-size:13px}
 #identifiers {margin-block:12px}
 details {overflow-wrap:anywhere;color:var(--tm-text-2)}
 summary {font-weight:600;margin-bottom:8px}
-#steps {margin:24px 0 0 8px;padding:0 0 0 26px;--step-gap:20px;list-style:none}
+#timeline {margin-bottom:24px}
+#steps {margin:0 0 0 8px;padding:0 0 0 26px;--step-gap:20px;list-style:none}
 #steps li {margin-bottom:var(--step-gap);position:relative;overflow:visible;overflow-wrap:anywhere}
 #steps li:not(:last-child)::after {
   content:'';position:absolute;left:-27px;width:2px;background:var(--tm-line-2);
@@ -98,7 +99,10 @@ summary {font-weight:600;margin-bottom:8px}
 }
 #steps li::before {content:'';position:absolute;left:-32px;top:12px;width:12px;height:12px;border-radius:50%;background:var(--tm-accent);border:2px solid var(--tm-canvas)}
 #steps .tm-panel__head {flex-wrap:wrap}
-#steps .memo {font-size:15px}
+#steps .memo {margin:8px 0}
+#steps .event-count {margin-left:8px;font-size:12px}
+#step-events {margin-bottom:14px}
+#step-events p {margin:0 0 6px}
 .stamp,#session-meta {color:var(--tm-text-3);font:12px var(--tm-font-mono)}
 #charts {margin-left:auto}
 #dashboard td:last-child {white-space:normal;min-width:16ch;overflow-wrap:anywhere;line-height:1.45}
