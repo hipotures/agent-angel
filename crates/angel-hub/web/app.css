@@ -44,7 +44,7 @@ header .tm-btn {font-size:12px;padding:5px}
 
 }
 .tm-nav__item span {margin-left:auto;font:12px var(--tm-font-mono)}
-#workspace {display:grid;grid-template-columns:minmax(0,1fr) clamp(280px,23%,400px);gap:16px;align-items:start}
+#workspace {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;align-items:start}
 #workspace>* {min-width:0;overflow-wrap:anywhere}
 #list {display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
 #list .tm-panel__head {gap:12px;flex-wrap:wrap}
@@ -80,9 +80,6 @@ header strong {font-size:13px}
 
 .test-setting {margin-top:16px;cursor:pointer}
 .test-tag {color:var(--tm-warning);font:600 12px var(--tm-font-mono)}
-@media(min-width:900px){
-  #workspace.runs {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
-}
 #workspace.sessions {grid-template-columns:minmax(0,1fr)}
 .session-card,summary {cursor:pointer}
 .session-card:hover {border-color:var(--tm-accent)}
