@@ -18,9 +18,9 @@
 <button id="refresh" class="tm-btn tm-btn--sm">Refresh</button>
 <fieldset class="tm-segmented tm-segmented--sm" id="themes">
 <legend class="tm-sr-only">Theme</legend>
-<label class="tm-segmented__option"><input type="radio" name="tm-theme" value="light">Light</label>
-<label class="tm-segmented__option"><input type="radio" name="tm-theme" value="dark" checked>Dark</label>
-<label class="tm-segmented__option"><input type="radio" name="tm-theme" value="coffee">Coffee</label>
+<label class="tm-segmented__option"><input type="radio" autocomplete="off" name="tm-theme" value="light">Light</label>
+<label class="tm-segmented__option"><input type="radio" autocomplete="off" name="tm-theme" value="dark" checked>Dark</label>
+<label class="tm-segmented__option"><input type="radio" autocomplete="off" name="tm-theme" value="coffee">Coffee</label>
 </fieldset>
 <button class="tm-btn tm-btn--ghost tm-btn--icon settings-top" aria-label="Settings" aria-haspopup="dialog" data-settings><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9.5 2h5l.5 3 2 1 2.5-1.5 2.5 4-2.5 2v3l2.5 2-2.5 4L17 18l-2 1-.5 3h-5L9 19l-2-1-2.5 1.5-2.5-4 2.5-2v-3L2 8.5l2.5-4L7 6l2-1z"/><circle cx="12" cy="12" r="3"/></svg></button>
 </header>
@@ -111,8 +111,8 @@
   <div class="tm-dialog__body">
     <div class="tm-field">
       <label class="tm-label" for="time-zone">Time zone</label>
-      <select class="tm-select" id="time-zone" aria-describedby="zone-hint" data-tm-enhanced autofocus></select>
-      <small class="tm-field__hint" id="zone-hint">Used for dashboard times. Saved in this browser.</small>
+      <select class="tm-select" id="time-zone" autocomplete="off" aria-describedby="zone-hint" data-tm-enhanced autofocus></select>
+      <small class="tm-field__hint" id="zone-hint">Used for dashboard times. Saved in this browser for this site address.</small>
     </div>
     <label class="row test-setting">
       <input type="checkbox" class="tm-check" id="show-tests" autocomplete="off">

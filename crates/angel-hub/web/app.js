@@ -9,9 +9,13 @@ const element = (tag, text, cls = '') => {
 const settings = $('#settings');
 const showTests = $('#show-tests');
 const testsKey = 'agent-angel-show-tests';
-try { showTests.checked = localStorage.getItem(testsKey)==='true'; } catch {}
-showTests.onchange = () => {
-  try { localStorage.setItem(testsKey,String(showTests.checked)); } catch {}
+function storageWarning() {
+  $('#zone-hint').textContent='Browser storage unavailable. Settings may reset on reload.';
+}
+function saveSetting(key,value) {
+  try { localStorage.setItem(key,value); } catch { storageWarning(); }
+}
+function filterTests() {
   if (timelineName) {
     resetTimeline();
     showDetails(null);
@@ -26,6 +30,10 @@ showTests.onchange = () => {
     draw(snapshot);
   }
   refresh();
+}
+showTests.onchange=()=>{
+  saveSetting(testsKey,String(showTests.checked));
+  filterTests();
 };
 const zonePicker = $('#time-zone');
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -34,11 +42,6 @@ const zoneKey = 'agent-angel-time-zone';
 zonePicker.add(new Option('UTC','UTC'));
 zonePicker.add(new Option('Browser time zone ('+browserZone+')','local'));
 for (const zone of [...zones].sort()) zonePicker.add(new Option(zone,zone));
-try {
-  const saved = localStorage.getItem(zoneKey);
-  if (saved==='local' || zones.has(saved)) zonePicker.value = saved;
-} catch {}
-
 let dateTime, clock, lastUpdated;
 function setZone() {
   const timeZone = zonePicker.value==='local' ? browserZone : zonePicker.value;
@@ -55,7 +58,7 @@ settings.onclick = event => {
 };
 zonePicker.onchange = () => {
   setZone();
-  try { localStorage.setItem(zoneKey,zonePicker.value); } catch {}
+  saveSetting(zoneKey,zonePicker.value);
   if (snapshot) draw(snapshot);
 };
 const shared = {session_name:'Session',run_name:'Run',run_id:'Run ID',hostname:'Node',is_test:'Type',memo_title:'Memo'};
@@ -116,9 +119,9 @@ function recent(runs) {
   // The Hub returns newest submissions first. Keep every running job visible
   // and show waiting jobs in acceptance order, even for same-second batches.
   const running = runs.filter(run=>run.state==='RUNNING');
-  const waiting = runs.filter(run=>run.state==='QUEUED').reverse().slice(0,5);
+  const waiting = runs.filter(run=>run.state==='QUEUED').reverse();
   const others = runs.filter(run=>run.state!=='RUNNING' && run.state!=='QUEUED');
-  const latest = [...running,...waiting,...others.slice(0,Math.max(0,5-running.length-waiting.length))];
+  const latest = [...running,...waiting,...others];
   latest.forEach((run,i) => {
     const row = body.rows[i] || body.insertRow();
     ['session_name','run_name','run_id','hostname','state','started_at','exit_code','memo_title'].forEach((key,j)=>{
@@ -806,18 +809,34 @@ $('#back-sessions').onclick=event=>{
 window.addEventListener('hashchange', navigate);
 $('#refresh').onclick = refresh;
 $('#search').oninput = drawList;
-navigate();
 const themes = $('#themes');
-try {
-  const saved = localStorage.getItem('tm-theme');
-  for (const input of themes.querySelectorAll('input')) {
-    if (input.value === saved) input.checked = true;
-  }
-} catch {}
-document.documentElement.dataset.tmTheme = themes.querySelector(':checked').value;
+function restoreSettings() {
+  try {
+    const theme=localStorage.getItem('tm-theme') || 'dark';
+    const zone=localStorage.getItem(zoneKey) || 'UTC';
+    const tests=localStorage.getItem(testsKey)==='true';
+    for (const input of themes.querySelectorAll('input')) {
+      if (input.value===theme) input.checked=true;
+    }
+    document.documentElement.dataset.tmTheme=themes.querySelector(':checked').value;
+    zonePicker.value=zone==='UTC' || zone==='local' || zones.has(zone) ? zone : 'UTC';
+    setZone();
+    const changed=showTests.checked!==tests;
+    showTests.checked=tests;
+    if (changed && (snapshot || refreshing)) filterTests();
+    if (snapshot) draw(snapshot);
+  } catch { storageWarning(); }
+}
 themes.onchange = event => {
   const theme = event.target.value;
   document.documentElement.dataset.tmTheme = theme;
-  try { localStorage.setItem('tm-theme', theme); } catch {}
+  saveSetting('tm-theme',theme);
 };
+restoreSettings();
+// Browsers can restore form values after module initialization.
+window.addEventListener('pageshow',()=>setTimeout(restoreSettings,0));
+window.addEventListener('storage',event=>{
+  if ([testsKey,zoneKey,'tm-theme',null].includes(event.key)) restoreSettings();
+});
+navigate();
 refresh();

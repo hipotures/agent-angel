@@ -23,7 +23,7 @@ section {margin-block:20px}
 #chart p span {background:var(--tm-surface);padding:6px 12px}
 
 #search {width:210px}
-.scroll {overflow:auto;max-height:52vh}
+.scroll {overflow:auto;max-height:max(52dvh,calc(100dvh - 34rem))}
 th,td {white-space:nowrap}
 td {font-family:var(--tm-font-mono);font-size:12px}
 td:first-child {font-weight:600}
