@@ -191,9 +191,43 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     use std::process::Command;
     let db = std::env::temp_dir().join(RunId::random().to_string());
     let quota = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("http://{}/{{id}}", quota.local_addr()?);
+    let url = format!(
+        "http://{}/api/v1/profiles/{{id}}/limits",
+        quota.local_addr()?
+    );
     tokio::spawn(async move {
-        axum::serve(quota,axum::Router::new().route("/{id}",axum::routing::get(||async{axum::Json(json!({"snapshot":{"limits":[{"window_minutes":300,"used_percent":10},{"window_minutes":10080,"used_percent":12}]}}))}))).await.unwrap()
+        use axum::{Json, Router, routing::get};
+        let mut app = Router::new().route(
+            "/api/v1/profiles",
+            get(|| async {
+                Json(
+                    (0..4)
+                        .map(|i| {
+                            json!({
+                                "id":format!("profile-{i}"),
+                                "account":{"provider_id":format!("account-{i}")}
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }),
+        );
+        // Only profile IDs have a limits endpoint. Provider IDs would return 404.
+        app = app.route(
+            "/api/v1/profiles/{id}/limits",
+            get(
+                |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    if !(0..4).any(|i| id == format!("profile-{i}")) {
+                        return Err(axum::http::StatusCode::NOT_FOUND);
+                    }
+                    Ok(Json(json!({"snapshot":{"limits":[
+                        {"window_minutes":300,"used_percent":84},
+                        {"window_minutes":10080,"used_percent":68}
+                    ]}})))
+                },
+            ),
+        );
+        axum::serve(quota, app).await.unwrap()
     });
     let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let api = format!("http://{addr}/api/v1");

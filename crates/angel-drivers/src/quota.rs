@@ -45,18 +45,10 @@ impl HttpJsonQuotaProvider {
             retry_after_secs: v["retry_after"].as_u64(),
         }
     }
-}
-#[async_trait::async_trait]
-impl QuotaProvider for HttpJsonQuotaProvider {
-    async fn check(&self, id: &str) -> Result<QuotaDecision> {
-        let url = self.url.replace(
-            "{id}",
-            &percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC)
-                .to_string(),
-        );
+
+    async fn get_json(&self, url: &str) -> Result<Value> {
         let err = |e: reqwest::Error| Error::Driver(e.without_url().to_string());
-        let v = self
-            .client
+        self.client
             .get(url)
             .send()
             .await
@@ -65,7 +57,83 @@ impl QuotaProvider for HttpJsonQuotaProvider {
             .map_err(err)?
             .json()
             .await
-            .map_err(err)?;
-        Ok(Self::decision(&v))
+            .map_err(err)
+    }
+}
+
+// Explicit profile IDs take precedence over auto-detected provider IDs.
+fn resolve_profile<'a>(profiles: &'a Value, account: &str) -> Result<&'a str> {
+    let profiles = profiles
+        .as_array()
+        .ok_or(Error::Invalid("invalid Agent Accounts profile list"))?;
+    let profile = if let Some(exact) = profiles.iter().find(|p| p["id"] == account) {
+        exact
+    } else {
+        let mut matches = profiles
+            .iter()
+            .filter(|p| p["account"]["provider_id"] == account);
+        let first = matches.next().ok_or(Error::Invalid(
+            "no Agent Accounts profile matches this account",
+        ))?;
+        if matches.next().is_some() {
+            return Err(Error::Invalid(
+                "multiple Agent Accounts profiles match; set A2_ACCOUNT to the profile ID",
+            ));
+        }
+        first
+    };
+    if profile["enabled"] == false || profile["deleting"] == true {
+        return Err(Error::Invalid(
+            "Agent Accounts profile disabled or being deleted",
+        ));
+    }
+    profile["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or(Error::Invalid("missing Agent Accounts profile ID"))
+}
+
+#[async_trait::async_trait]
+impl QuotaProvider for HttpJsonQuotaProvider {
+    async fn check(&self, account: &str) -> Result<QuotaDecision> {
+        if account.trim().is_empty() {
+            return Err(Error::Invalid("missing quota account ID"));
+        }
+        // Resolve at check time so persisted wakes work after a Hub upgrade.
+        // Custom quota endpoints retain their original direct substitution.
+        let profiles;
+        let id = if let Some(base) = self.url.strip_suffix("/api/v1/profiles/{id}/limits") {
+            profiles = self.get_json(&format!("{base}/api/v1/profiles")).await?;
+            resolve_profile(&profiles, account)?
+        } else {
+            account
+        };
+        let url = self.url.replace(
+            "{id}",
+            &percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC)
+                .to_string(),
+        );
+        Ok(Self::decision(&self.get_json(&url).await?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_unambiguous_profiles_can_authorize_wakes() {
+        let profiles = json!([
+            {"id":"one","account":{"provider_id":"shared"}},
+            {"id":"two","account":{"provider_id":"shared"}},
+            {"id":"three","account":{"provider_id":"one"}},
+            {"id":"four","enabled":false,"account":{"provider_id":"disabled"}},
+            {"id":"five","deleting":true}
+        ]);
+        assert_eq!(resolve_profile(&profiles, "one"), Ok("one"));
+        for id in ["shared", "unknown", "disabled", "five"] {
+            assert!(resolve_profile(&profiles, id).is_err());
+        }
     }
 }

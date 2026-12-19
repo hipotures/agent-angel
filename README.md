@@ -84,7 +84,8 @@ a2 submit --session-dir trial --memo memo.md --profile cpu-strict --no-wake -- .
 a2 status --all
 ```
 
-To use an agent, set `A2_ACCOUNT` to the profile ID from agent-accounts.
+Codex can use its detected account ID. To select a specific Agent Accounts
+profile, set `A2_ACCOUNT` to its profile ID.
 Optionally set `A2_AGENT` to `codex`, `claude`, `gemini` or `antigravity`.
 Replace `--no-wake` with `--reset-session`. The agent ends its turn when the
 node accepts the submission. Point the agent configuration to
@@ -308,9 +309,12 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
 - HomeStack sets `A2_QUOTA_URL` from **Account limits URL** (`quota_url`).
   The manifest default is `http://limits.homestack.app:8080/api/v1/profiles/{id}/limits`.
   Use the local address from the Hub. The external dashboard is at
-  `https://limits.hs.armum.eu/`. Set `A2_ACCOUNT` to the top-level `id` of the
-  matching profile from `GET /api/v1/profiles`. The provider account ID is a
-  separate identifier and can cause a 404. Saved application settings take
+  `https://limits.hs.armum.eu/`. For the Agent Accounts endpoint above, the Hub
+  reads `GET /api/v1/profiles` on each quota check, including retries of pending
+  wakes. It prefers a top-level profile `id`, then looks for a unique
+  `account.provider_id` match. For ambiguous accounts, set `A2_ACCOUNT` to the
+  desired profile ID before submitting. Other URL templates use the submitted
+  identifier directly. Saved application settings take
   precedence on update. For an existing installation, correct any outdated
   URL in HomeStack and keep the literal `{id}` placeholder. The Hub reads
   `snapshot.limits` for the 300-minute and 10,080-minute windows. Set
