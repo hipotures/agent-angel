@@ -55,6 +55,24 @@ porcie 8080. Zapewnij UID 10001 prawo zapisu do /data. Baza SQLite używa
 WAL. Przed aktualizacją wykonaj kopię przez SQLite online backup lub po
 zatrzymaniu Huba. Healthcheck to `GET /healthz`.
 
+### Publikacja obrazu
+
+[GitHub Actions](https://github.com/hipotures/agent-angel/actions/workflows/hub.yml)
+buduje obraz Linux amd64 po zmianach kodu na `main` oraz na żądanie.
+Po sprawdzeniu `/healthz` publikuje w GHCR tag `latest` i wersję
+`<wersja Cargo>-<numer uruchomienia>`. HomeStack wybiera wersje numeryczne.
+
+Przy pierwszej publikacji sprawdź [widoczność pakietu](https://github.com/users/hipotures/packages/container/agent-angel-hub/settings).
+HomeStack wymaga anonimowego odczytu. Widoczność repozytorium i pakietu są
+ustawiane osobno. Zmiana pakietu na Public jest nieodwracalna. Sprawdź
+anonimowy odczyt na maszynie bez poświadczeń do GHCR.
+
+```sh
+podman pull ghcr.io/hipotures/agent-angel-hub:latest
+```
+
+### Konfiguracja
+
 - `A2_QUOTA_URL` jest szablonem URL z polem `{id}`, np.
   `http://agent-accounts:8080/api/v1/profiles/{id}/limits`. Hub odczytuje
   `snapshot.limits` dla okien 300 i 10080 minut. Alternatywne ścieżki JSON
