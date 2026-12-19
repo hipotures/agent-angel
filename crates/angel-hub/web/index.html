@@ -15,7 +15,12 @@
 <strong>Agent Angel</strong><span class="spacer"></span>
 <span id="status" role="status">Łączenie…</span>
 <button id="refresh" class="tm-btn">↻ Odśwież</button>
-<button id="theme" class="tm-btn" aria-label="Zmień motyw">◐ Motyw</button>
+<fieldset class="tm-segmented tm-segmented--sm" id="themes">
+<legend class="tm-sr-only">Motyw</legend>
+<label class="tm-segmented__option"><input type="radio" name="tm-theme" value="light">Light</label>
+<label class="tm-segmented__option"><input type="radio" name="tm-theme" value="dark" checked>Dark</label>
+<label class="tm-segmented__option"><input type="radio" name="tm-theme" value="coffee">Coffee</label>
+</fieldset>
 </div></header>
 <main class="tm-container">
 <div class="row heading"><h1>Podgląd Huba</h1><span id="time"></span></div>

@@ -11,7 +11,6 @@ const columns = {
   runs: {hostname:'Węzeł',state:'Stan',started_at:'Start',finished_at:'Koniec',exit_code:'Kod',fail_reason:'Przyczyna',wake_state:'Wybudzenie',run_id:'ID zadania',session_id:'Sesja',account_id:'Konto'},
   wakes: {account_id:'Konto',state:'Stan',event_type:'Zdarzenie',attempts:'Próby',next_attempt_at:'Kolejna próba',last_error:'Ostatni błąd',run_id:'ID zadania',id:'ID wybudzenia'}
 };
-const themes = ['dark','coffee','light'];
 let view = 'nodes', snapshot, timer;
 function drawTable() {
   const query = $('#search').value.toLowerCase().trim();
@@ -123,10 +122,17 @@ for (const tab of document.querySelectorAll('[data-view]')) tab.onclick = () => 
   $('.scroll').scrollTo(0,0);
   drawTable();
 };
-$('#theme').onclick = () => {
-  const root = document.documentElement.dataset;
-  root.tmTheme = themes[(themes.indexOf(root.tmTheme)+1)%themes.length];
+const themes = $('#themes');
+try {
+  const saved = localStorage.getItem('tm-theme');
+  for (const input of themes.querySelectorAll('input')) {
+    if (input.value === saved) input.checked = true;
+  }
+} catch {}
+document.documentElement.dataset.tmTheme = themes.querySelector(':checked').value;
+themes.onchange = event => {
+  const theme = event.target.value;
+  document.documentElement.dataset.tmTheme = theme;
+  try { localStorage.setItem('tm-theme', theme); } catch {}
 };
-$('#search').oninput = drawTable;
-$('#refresh').onclick = refresh;
 refresh();

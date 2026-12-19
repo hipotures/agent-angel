@@ -37,7 +37,9 @@ td:first-child {font-weight:600}
 .tm-kpi {padding:12px}
 .hour:not(:nth-child(4n+1)) span {display:none}
 #chart {gap:2px;padding-inline:8px}
-#status {order:4;width:100%}
+#status {order:4;margin-left:auto}
+#themes {order:3}
+#refresh {order:5}
 header .row {gap:6px}
 header strong {font-size:15px}
 header svg {width:26px}
