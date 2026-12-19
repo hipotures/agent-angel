@@ -4,7 +4,7 @@ body {margin:0}
 .spacer {flex:1}
 header strong,h1,#time,#status,#info,.legend,#chart {font-family:var(--tm-font-mono)}
 header strong {font-size:15px;letter-spacing:-.5px}
-svg,.good,#status.live {color:var(--tm-success)}
+.tm-brand svg,.good,#status.live {color:var(--tm-success)}
 .bad,#status.error {color:var(--tm-danger)}
 #status::before {content:"● ";font-size:11px}
 .tm-brand svg {width:32px}
@@ -39,7 +39,7 @@ td:first-child {font-weight:600}
 #status.error {position:fixed;bottom:0;background:var(--tm-surface);padding:8px}
 .tm-topbar {gap:6px;padding-inline:8px}
 header strong {font-size:15px}
-header svg {width:26px}
+.tm-brand svg {width:26px}
 header .tm-btn {font-size:12px;padding:5px}
 
 }
@@ -66,4 +66,14 @@ dd {margin:4px 0 14px;font:13px var(--tm-font-mono)}
 .tm-brand svg {width:22px}
 header strong {font-size:13px}
 #status:not(.error) {display:none}
+}
+
+.settings-rail {align-self:stretch;justify-content:flex-start;margin-top:auto}
+.settings-top {display:none}
+@media(max-width:899px){
+  .settings-rail {display:none}
+  .settings-top {display:inline-flex}
+}
+@media(max-width:360px){
+  .tm-brand strong {display:none}
 }

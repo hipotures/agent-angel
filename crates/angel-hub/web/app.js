@@ -6,7 +6,38 @@ const element = (tag, text, cls = '') => {
   el.className = cls;
   return el;
 };
-const date = seconds => seconds ? new Date(seconds * 1000).toLocaleString('en-GB') : '—';
+const settings = $('#settings');
+const zonePicker = $('#time-zone');
+const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const zones = new Set(['Europe/Warsaw', ...(Intl.supportedValuesOf?.('timeZone') ?? [])]);
+const zoneKey = 'agent-angel-time-zone';
+zonePicker.add(new Option('UTC','UTC'));
+zonePicker.add(new Option('Browser time zone ('+browserZone+')','local'));
+for (const zone of [...zones].sort()) zonePicker.add(new Option(zone,zone));
+try {
+  const saved = localStorage.getItem(zoneKey);
+  if (saved==='local' || zones.has(saved)) zonePicker.value = saved;
+} catch {}
+
+let dateTime, clock, lastUpdated;
+function setZone() {
+  const timeZone = zonePicker.value==='local' ? browserZone : zonePicker.value;
+  dateTime = new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'short',timeStyle:'medium'});
+  clock = new Intl.DateTimeFormat('en-GB',{timeZone,hour:'2-digit',minute:'2-digit'});
+}
+setZone();
+const date = seconds => seconds ? dateTime.format(seconds*1000) : '—';
+for (const button of document.querySelectorAll('[data-settings]')) {
+  button.onclick = () => settings.showModal();
+}
+settings.onclick = event => {
+  if (event.target===settings) settings.close();
+};
+zonePicker.onchange = () => {
+  setZone();
+  try { localStorage.setItem(zoneKey,zonePicker.value); } catch {}
+  if (snapshot) draw(snapshot);
+};
 const columns = {
   nodes: {hostname:'Node',status:'Status',last_seen_at:'Last seen',capabilities:'Capabilities',id:'Node ID'},
   runs: {hostname:'Node',state:'State',started_at:'Start',finished_at:'Finished',exit_code:'Exit code',fail_reason:'Failure reason',wake_state:'Wake',run_id:'Run ID',session_id:'Session',account_id:'Account'},
@@ -176,7 +207,7 @@ function drawChart(runs,now) {
       hour.append(stack,element('span',''));
       chart.append(hour);
     }
-    const label = new Date((start+i*3600)*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
+    const label = clock.format((start+i*3600)*1000);
     const tip = label+' · Completed: '+counts[0]+' · Failed or hung: '+counts[1]+' · Stopped: '+counts[2];
     if (hour.dataset.tmTip !== tip) {
       hour.dataset.tmTip = tip;
@@ -201,6 +232,7 @@ function drawChart(runs,now) {
   }
 }
 function draw({nodes,runs,wakes},previous) {
+  setText($('#time'), 'Last updated · '+clock.format(lastUpdated));
   for (const key of Object.keys(columns)) setText($('#'+key+'-count'),snapshot[key].length);
   if (view!=='dashboard') {
     if (!previous || previous[view]!==snapshot[view]) drawList();
@@ -243,8 +275,8 @@ async function refresh() {
     }));
     const previous = snapshot;
     snapshot = Object.fromEntries(entries);
+    lastUpdated = Date.now();
     draw(snapshot,previous);
-    setText($('#time'), 'Last updated · '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}));
     setStatus('live','Connected');
   } catch {
     setStatus('error',snapshot ? 'Data out of date' : 'Connection failed');

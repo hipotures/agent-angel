@@ -21,6 +21,7 @@
 <label class="tm-segmented__option"><input type="radio" name="tm-theme" value="dark" checked>Dark</label>
 <label class="tm-segmented__option"><input type="radio" name="tm-theme" value="coffee">Coffee</label>
 </fieldset>
+<button class="tm-btn tm-btn--ghost tm-btn--icon settings-top" aria-label="Settings" aria-haspopup="dialog" data-settings><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9.5 2h5l.5 3 2 1 2.5-1.5 2.5 4-2.5 2v3l2.5 2-2.5 4L17 18l-2 1-.5 3h-5L9 19l-2-1-2.5 1.5-2.5-4 2.5-2v-3L2 8.5l2.5-4L7 6l2-1z"/><circle cx="12" cy="12" r="3"/></svg></button>
 </header>
 <nav class="tm-sidebar" aria-label="Workspace">
 <div class="tm-sidebar__inner">
@@ -31,6 +32,7 @@
 <li><a class="tm-nav__item" href="#runs">Runs <span id="runs-count"></span></a></li>
 <li><a class="tm-nav__item" href="#wakes">Wakes <span id="wakes-count"></span></a></li>
 </ul>
+<button class="tm-btn tm-btn--ghost settings-rail" aria-haspopup="dialog" data-settings><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9.5 2h5l.5 3 2 1 2.5-1.5 2.5 4-2.5 2v3l2.5 2-2.5 4L17 18l-2 1-.5 3h-5L9 19l-2-1-2.5 1.5-2.5-4 2.5-2v-3L2 8.5l2.5-4L7 6l2-1z"/><circle cx="12" cy="12" r="3"/></svg> Settings</button>
 </div>
 </nav>
 <main class="tm-main tm-main--full">
@@ -65,4 +67,15 @@
 </aside>
 </div>
 </main>
+<dialog class="tm-dialog" id="settings" aria-labelledby="settings-title">
+  <header class="tm-dialog__head"><h2 class="tm-dialog__title" id="settings-title">Settings</h2></header>
+  <div class="tm-dialog__body">
+    <div class="tm-field">
+      <label class="tm-label" for="time-zone">Time zone</label>
+      <select class="tm-select" id="time-zone" aria-describedby="zone-hint" data-tm-enhanced autofocus></select>
+      <small class="tm-field__hint" id="zone-hint">Used for dashboard times. Saved in this browser.</small>
+    </div>
+  </div>
+  <form method="dialog" class="tm-dialog__foot"><button class="tm-btn">Done</button></form>
+</dialog>
 </body></html>
