@@ -107,8 +107,9 @@ const display = (row,key) => ['id','session_id','run_id','node_id'].includes(key
   : key==='is_test' ? (row.is_test ? 'TEST' : 'Standard')
   : key.endsWith('_at') ? date(row[key])
   : Array.isArray(row[key]) ? row[key].join(', ') : row[key] ?? '—';
-const tone = state => ['FAILED','HUNG','REVOKED'].includes(state) ? 'bad'
-  : ['ACTIVE','APPROVED','RUNNING','DONE','ACKED'].includes(state) ? 'good' : 'wait';
+const tone = state => state==='RUNNING' ? 'running'
+  : ['FAILED','HUNG','REVOKED'].includes(state) ? 'bad'
+  : ['ACTIVE','APPROVED','DONE','ACKED'].includes(state) ? 'good' : 'wait';
 
 function recent(runs) {
   const body = $('tbody');
@@ -305,7 +306,9 @@ function showDetails(record) {
   const raw = Object.entries(record).filter(([k,v])=>v && ['id','run_id','session_id','node_id','memo_sha256'].includes(k));
   const singleKey = raw.length===1 ? raw[0][0] : null;
   Object.keys(columns[fieldsView]).forEach((key,i)=>{
-    setText(fields.children[2*i+1],key===singleKey ? record[key] : display(record,key));
+    const field=fields.children[2*i+1];
+    field.className=key==='state' ? tone(record[key]) : '';
+    setText(field,key===singleKey ? record[key] : display(record,key));
   });
   ids.hidden = !raw.length || (singleKey!==null && Object.hasOwn(columns[fieldsView],singleKey));
   const signature = JSON.stringify(raw);
@@ -360,7 +363,11 @@ function detailsButton(id,label='',target='detail') {
     selected = id;
     setText($('#message'),'');
     drawList();
-    if (matchMedia('(max-width:899px)').matches) document.getElementById(target).scrollIntoView();
+    if (matchMedia('(max-width:899px)').matches) {
+      const active=target==='timeline-list' && $('#steps [data-state="RUNNING"]');
+      if (active) active.scrollIntoView({block:'center'});
+      else document.getElementById(target).scrollIntoView();
+    }
   };
   return button;
 }
@@ -409,6 +416,7 @@ function drawList() {
     existing.delete(id);
     if (list.children[i]!==card) list.insertBefore(card,list.children[i] ?? null);
     const state = record.activity ?? record.state ?? record.status;
+    card.dataset.state=state;
     const testTag = card.querySelector('.test-tag');
     if (testTag.hidden === !!record.is_test) testTag.hidden = !record.is_test;
     const badge = card.querySelector('.state');
@@ -442,7 +450,7 @@ function drawList() {
   } else showDetails(current);
 }
 let sessionsAvailable=true;
-let timelineOrigin, revealStep=false;
+let timelineOrigin, revealStep=false, initialStep=false;
 let sessionName = '', timelineName = '', sessionData, timelineRequest, overview;
 function selectTimeline(name) {
   $('#timeline-list').hidden=!name;
@@ -456,6 +464,7 @@ function selectTimeline(name) {
     if (!sessionName) overview=null;
     resetTimeline();
     timelineName=name;
+    initialStep=!!name && !revealStep;
     $('#steps').replaceChildren();
     $('#timeline-list').scrollTop=0;
     $('#charts').hidden=true;
@@ -540,7 +549,10 @@ function drawTimeline() {
   const title=$(sessionName?'h1':'#timeline-title');
   setText(title,sessionData.display_name || sessionData.name);
   title.title=sessionData.name;
-  setText($('#session-meta'),[hostname,sessionData.activity || status,sessionData.queue && 'Queue '+sessionData.queue,runs.length+(runs.length===1?' run':' runs')].filter(Boolean).join(' · '));
+  const activity=sessionData.activity || status;
+  const meta=$('#session-meta');
+  const suffix=[sessionData.queue && 'Queue '+sessionData.queue,runs.length+(runs.length===1?' run':' runs')].filter(Boolean).join(' · ');
+  meta.replaceChildren(hostname+' · ',element('span',activity,tone(activity)),' · '+suffix);
   const charts=$('#charts');
   charts.hidden=!dashboard_url;
   if (dashboard_url) charts.href=dashboard_url;
@@ -552,13 +564,18 @@ function drawTimeline() {
     if (!grouped.has(event.run_id)) grouped.set(event.run_id,[]);
     grouped.get(event.run_id).push(event);
   }
+  // Consume the initial position once. Refreshes must respect manual browsing.
+  const opening=initialStep;
+  initialStep=false;
+  const live=opening && !query && runs.find(run=>run.state==='RUNNING');
+  const preferred=live?.run_id ?? selected;
   let index=0, current;
   for (const run of runs) {
     const history=grouped.get(run.run_id) ?? [];
     const words=[run.session_name,run.run_name,run.hostname,run.memo_title,run.state,run.run_id,run.queue,run.stop_reason,
       ...history.flatMap(e=>[e.kind,e.code,e.summary,e.state,e.cause])];
     if (query && !words.join(' ').toLowerCase().includes(query)) continue;
-    if (!current || run.run_id===selected) current=run;
+    if (!current || run.run_id===preferred) current=run;
     const old=previous.get(run.run_id);
     previous.delete(run.run_id);
     const signature=JSON.stringify([run,zonePicker.value]);
@@ -566,6 +583,7 @@ function drawTimeline() {
     if (!old || stepContent.get(old)!==signature) {
       item=element('li','','tm-panel');
       item.dataset.id=run.run_id;
+      item.dataset.state=run.state;
       const heading=element('div','','tm-panel__head');
       const label=stepName(run);
       const step='#'+run.step;
@@ -602,6 +620,16 @@ function drawTimeline() {
       else $('#steps [aria-current=true]')?.scrollIntoView({block:'nearest'});
     }
   }
+  if (live) {
+    const target=list.querySelector('[data-state="RUNNING"]');
+    const panel=$('#timeline-list');
+    if (!sessionName && matchMedia('(min-width:900px)').matches) {
+      panel.scrollTop+=target.getBoundingClientRect().top-panel.getBoundingClientRect().top
+        -(panel.clientHeight-target.offsetHeight)/2;
+    } else if (sessionName && target.getBoundingClientRect().bottom>window.innerHeight) {
+      target.scrollIntoView({block:'center'});
+    }
+  }
   setText($('#timeline-note'),index?'':'No matching runs');
 }
 
@@ -626,7 +654,8 @@ function navigate() {
     selectTimeline('');
   }
   selected=restore?.id ?? timelineOrigin?.step ?? (entering ? overview?.step : returning ? overview?.id ?? sessionData?.id : undefined);
-  revealStep=!!(entering || timelineOrigin);
+  revealStep=!!(sessionName && selected);
+  initialStep=!!sessionName && !revealStep;
   $('#actions').replaceChildren();
   $('#list').replaceChildren();
   $('#search').value = restore?.query ?? (returning ? overview?.query ?? '' : '');
@@ -715,7 +744,7 @@ function draw({nodes,runs,wakes},previous) {
   const now = Math.floor(Date.now()/1000)+1;
   const metrics = [
     ['Approved nodes',nodes.filter(n=>n.status==='APPROVED').length+' / '+nodes.length,'good'],
-    ['Running',runs.filter(r=>r.state==='RUNNING').length,''],
+    ['Running',runs.filter(r=>r.state==='RUNNING').length,'running'],
     ['Failed or hung · 24 h',runs.filter(r=>['FAILED','HUNG'].includes(r.state) && r.finished_at>=now-86400).length,'bad'],
     ['Unacknowledged wakes',wakes.filter(w=>w.state!=='ACKED').length,'wait']
   ];

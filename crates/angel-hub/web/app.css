@@ -138,3 +138,19 @@ summary {font-weight:600;margin-bottom:8px}
 #run-command {margin-bottom:14px}
 #run-command .row {justify-content:space-between}
 #command-text {display:block;padding:10px 12px;background:var(--tm-canvas);white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--tm-font-mono)}
+
+/* Activity is independent of which record the operator has selected. */
+:root {--running:#72c6ff}
+:root[data-tm-theme="light"] {--running:#005897}
+.running,#detail dd.running {color:var(--running)}
+#detail dd.good {color:var(--tm-success)}
+#detail dd.bad {color:var(--tm-danger)}
+#detail dd.wait {color:var(--tm-warning)}
+#workspace [data-state="RUNNING"] {border-color:var(--running)}
+#workspace [data-state="RUNNING"][aria-current=true] .tm-panel__head {
+  background:color-mix(in srgb,var(--running) 18%,var(--tm-surface));
+}
+#steps li[data-state="RUNNING"]::before {background:var(--running)}
+#steps li[data-state="DONE"]::before {background:var(--tm-success)}
+#steps li:is([data-state="FAILED"],[data-state="HUNG"])::before {background:var(--tm-danger)}
+#steps li:is([data-state="QUEUED"],[data-state="PAUSED"])::before {background:var(--tm-warning)}
