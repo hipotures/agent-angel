@@ -143,11 +143,31 @@ let selected, approvalPending = false;
 const memoDialog=$('#memo-preview');
 const memoFrame=memoDialog.querySelector('iframe');
 const previewMemo=$('#preview-memo'), downloadMemo=$('#download-memo');
-let memoRun, memoRequest;
+let memoRun, memoRequest, memoHtml;
 memoDialog.onclose=()=>{
+  memoHtml=undefined;
   memoFrame.removeAttribute('srcdoc');
   $('#save-memo').onclick=null;
 };
+function renderMemo() {
+  const style=getComputedStyle(memoFrame);
+  const tokens=['--tm-surface','--tm-text','--tm-text-2','--tm-inset',
+    '--tm-line-2','--tm-link','--tm-link-hover'];
+  const palette=tokens.map(token=>token+':'+style.getPropertyValue(token).trim()).join(';');
+  memoFrame.srcdoc=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <style>
+      :root{${palette};color-scheme:${style.colorScheme}}
+      html,body{background:var(--tm-surface);color:var(--tm-text)}
+      body{font:16px/1.6 system-ui;overflow-wrap:anywhere;margin:0 12px 0 0}
+      pre,code{background:var(--tm-inset);color:var(--tm-text)}
+      pre{white-space:pre-wrap;padding:12px;border:1px solid var(--tm-line-2)}
+      code{font-size:.92em}
+      a{color:var(--tm-link)}a:hover{color:var(--tm-link-hover)}
+      blockquote{margin-left:0;padding-left:16px;border-left:3px solid var(--tm-line-2);color:var(--tm-text-2)}
+      hr{border:0;border-top:1px solid var(--tm-line-2)}
+      body>:first-child{margin-top:0}
+    </style>${memoHtml}`;
+}
 function memoActions(run) {
   if (memoRun?.run_id!==run?.run_id) {
     memoRequest?.abort();
@@ -188,9 +208,8 @@ async function requestMemo(download) {
     setText($('#memo-heading'),'Memo · '+stepName(run)+' · '+short(run.run_id));
     $('#memo-warning').hidden=!data.changed;
     $('#save-memo').onclick=save;
-    memoFrame.srcdoc=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-      <style>body{color:${getComputedStyle(memoDialog).color};font:16px/1.6 system-ui;overflow-wrap:anywhere;margin:0 12px 0 0}
-      pre{white-space:pre-wrap}code{font-size:.92em}body>:first-child{margin-top:0}</style>${data.html}`;
+    memoHtml=data.html;
+    renderMemo();
     memoDialog.showModal();
   } catch {
     if (controller===memoRequest) setText($('#memo-status'),'Memo unavailable. Check the node, file and workspace permissions.');
@@ -831,6 +850,11 @@ window.addEventListener('hashchange', navigate);
 $('#refresh').onclick = refresh;
 $('#search').oninput = drawList;
 const themes = $('#themes');
+function setTheme(theme) {
+  if (document.documentElement.dataset.tmTheme===theme) return;
+  document.documentElement.dataset.tmTheme=theme;
+  if (memoDialog.open && memoHtml!==undefined) renderMemo();
+}
 function restoreSettings() {
   try {
     const theme=localStorage.getItem('tm-theme') || 'dark';
@@ -839,7 +863,7 @@ function restoreSettings() {
     for (const input of themes.querySelectorAll('input')) {
       if (input.value===theme) input.checked=true;
     }
-    document.documentElement.dataset.tmTheme=themes.querySelector(':checked').value;
+    setTheme(themes.querySelector(':checked').value);
     zonePicker.value=zone==='UTC' || zone==='local' || zones.has(zone) ? zone : 'UTC';
     setZone();
     const changed=showTests.checked!==tests;
@@ -850,7 +874,7 @@ function restoreSettings() {
 }
 themes.onchange = event => {
   const theme = event.target.value;
-  document.documentElement.dataset.tmTheme = theme;
+  setTheme(theme);
   saveSetting('tm-theme',theme);
 };
 restoreSettings();
