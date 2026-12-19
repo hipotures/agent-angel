@@ -112,7 +112,12 @@ const tone = state => ['FAILED','HUNG','REVOKED'].includes(state) ? 'bad'
 
 function recent(runs) {
   const body = $('tbody');
-  const latest = runs.slice(0,5);
+  // The Hub returns newest submissions first. Keep every running job visible
+  // and show waiting jobs in acceptance order, even for same-second batches.
+  const running = runs.filter(run=>run.state==='RUNNING');
+  const waiting = runs.filter(run=>run.state==='QUEUED').reverse().slice(0,5);
+  const others = runs.filter(run=>run.state!=='RUNNING' && run.state!=='QUEUED');
+  const latest = [...running,...waiting,...others.slice(0,Math.max(0,5-running.length-waiting.length))];
   latest.forEach((run,i) => {
     const row = body.rows[i] || body.insertRow();
     ['session_name','run_name','run_id','hostname','state','started_at','exit_code','memo_title'].forEach((key,j)=>{
