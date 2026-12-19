@@ -66,11 +66,11 @@ const columns = {
 };
 const short = value => value?.slice(0,8) || '—';
 const stepName = run => run.run_name || (run.step ? '#'+run.step : 'Run');
-function memo(el,title,{tooltip=false}={}) {
+function dashboardMemo(el,title) {
   const full = title || '—';
   const chars = Array.from(full);
   setText(el,chars.length>60 ? chars.slice(0,59).join('')+'…' : full);
-  if (!tooltip || chars.length<=60) delete el.dataset.tmTip;
+  if (chars.length<=60) delete el.dataset.tmTip;
   else if (el.dataset.tmTip!==full) el.dataset.tmTip = full;
 }
 function sessionLink(el,name) {
@@ -106,7 +106,7 @@ function recent(runs) {
     ['session_name','run_name','run_id','hostname','state','started_at','exit_code','memo_title'].forEach((key,j)=>{
       const cell = row.cells[j] || row.insertCell();
       if (key==='session_name') sessionLink(cell,run.session_name);
-      else if (key==='memo_title') memo(cell,run.memo_title,{tooltip:true});
+      else if (key==='memo_title') dashboardMemo(cell,run.memo_title);
       else if (key==='run_name') setText(cell,stepName(run)+(run.is_test?' · TEST':''));
       else setText(cell,display(run,key));
       const cls = key==='state' ? tone(run.state) : '';
@@ -230,8 +230,7 @@ function drawList() {
     setText(badge,state);
     const heading=card.querySelector('h2');
     const summary=card.querySelector('p');
-    if (view==='sessions') setText(card.querySelector('.memo'),record.memo_title || '—');
-    else if (view!=='nodes') memo(card.querySelector('.memo'),record.memo_title);
+    if (view!=='nodes') setText(card.querySelector('.memo'),record.memo_title || '—');
     if (view==='sessions') {
       card.dataset.name=record.name;
       setText(heading,record.name);
