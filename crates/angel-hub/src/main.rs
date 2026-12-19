@@ -13,6 +13,7 @@ use serde_json::{Value as V, from_str as parse, json, to_string as encode};
 use sqlx::{Row, SqlitePool, query as q, query_scalar as scalar, sqlite::*};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 mod queue;
+mod web;
 #[derive(Clone)]
 struct Hub {
     db: SqlitePool,
@@ -82,8 +83,7 @@ async fn main() -> Result<()> {
             tokio::time::sleep(Duration::from_secs(2)).await
         }
     });
-    let app = Router::new()
-        .route(HEALTH, get(|| async { "ok" }))
+    let api = Router::new()
         .route(ENROLL, post(enroll))
         .route(WS, get(ws))
         .route(EVENTS, post(event))
@@ -93,6 +93,7 @@ async fn main() -> Result<()> {
         .route(DRAINS, post(drain))
         .route("/api/v1/drains/{id}", axum::routing::delete(undrain))
         .with_state(h);
+    let app = web::router(api).await?;
     let listener =
         tokio::net::TcpListener::bind(env::var("A2_BIND").unwrap_or("0.0.0.0:8080".into())).await?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

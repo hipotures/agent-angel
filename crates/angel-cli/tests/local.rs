@@ -40,9 +40,13 @@ fn install_twice_without_touching_user_services() {
     };
     install();
     let config = home.0.join(".config/agent-angel/node.toml");
-    let customized = fs::read_to_string(&config)
-        .unwrap()
-        .replace("herdr", "tmux");
+    let installed = fs::read_to_string(&config).unwrap();
+    let defaults: toml::Value = toml::from_str(&installed).unwrap();
+    assert_eq!(
+        defaults["hub_url"].as_str(),
+        Some("http://angel.homestack.app:8080")
+    );
+    let customized = installed.replace("herdr", "tmux");
     fs::write(&config, &customized).unwrap();
     install();
     assert_eq!(fs::read_to_string(config).unwrap(), customized);

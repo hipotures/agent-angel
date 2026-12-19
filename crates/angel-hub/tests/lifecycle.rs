@@ -211,7 +211,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
                 .get(format!("http://{addr}/healthz"))
                 .send()
                 .await
-                .is_ok()
+                .is_ok_and(|response| response.status().is_success())
             {
                 return p;
             }
@@ -220,6 +220,33 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         panic!("hub did not start")
     };
     let p = start().await;
+    let root = format!("http://{addr}");
+    let page = client
+        .get(&root)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(page.contains("Agent Angel"));
+    for (asset, mime) in [
+        ("app.js", "text/javascript"),
+        ("app.css", "text/css"),
+        ("vendor/the-mechanics/the-mechanics.css", "text/css"),
+        ("vendor/the-mechanics/the-mechanics.js", "text/javascript"),
+        (
+            "vendor/the-mechanics/fonts/ibm-plex-mono-latin-400-normal.woff2",
+            "font/woff2",
+        ),
+    ] {
+        let response = client
+            .get(format!("{root}/assets/{asset}"))
+            .send()
+            .await?
+            .error_for_status()?;
+        assert_eq!(response.headers()["content-type"], mime);
+        assert!(!response.bytes().await?.is_empty());
+    }
     let mut runs = vec![];
     for i in 0..20 {
         let mut s = sample();
