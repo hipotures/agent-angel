@@ -246,8 +246,9 @@ async function approve() {
     if (view==='nodes' && selected===node.id) setText($('#message'),'Could not confirm approval. Check the node status.');
   } finally { approvalPending=false; }
 }
-function detailsButton(id,label='Details',cls='tm-btn tm-btn--sm tm-btn--ghost') {
-  const button = element('button',label,cls);
+function detailsButton(id,label='') {
+  const button = element('button',label,'card-select');
+  button.setAttribute('aria-controls','detail');
   button.onclick = () => {
     selected = id;
     setText($('#message'),'');
@@ -256,24 +257,30 @@ function detailsButton(id,label='Details',cls='tm-btn tm-btn--sm tm-btn--ghost')
   };
   return button;
 }
+function markSelected(card) {
+  const active=String(card.dataset.id===selected);
+  if (card.getAttribute('aria-current')===active) return;
+  card.setAttribute('aria-current',active);
+  card.querySelector('.card-select').setAttribute('aria-pressed',active);
+}
 function makeCard(id) {
   const card = element('article','','tm-panel');
   card.dataset.id = id;
   const head = element('div','','tm-panel__head');
   const tags = element('div','','row');
   tags.append(element('span','TEST','test-tag'),element('span','','state'));
-  head.append(element('h2','','tm-panel__title'),tags);
+  const heading=element('h2','','tm-panel__title');
+  if (view!=='sessions') heading.append(detailsButton(id));
+  head.append(heading,tags);
   const body = element('div','','tm-panel__body');
-  const button = detailsButton(id);
   const summary=element('p','');
   const title=element('p','','memo');
   title.hidden=view==='nodes';
-  body.append(summary,title,button);
+  body.append(summary,title);
   if (view==='sessions') {
-    button.textContent='Open timeline →';
+    body.append(element('button','Open timeline →','tm-btn tm-btn--sm tm-btn--ghost'));
     card.classList.add('session-card');
     card.onclick=()=>{location.hash='sessions/'+encodeURIComponent(card.dataset.name);};
-    button.onclick=null;
   } else if (view==='runs' || view==='wakes') {
     body.append(element('span','','session-link'));
   }
@@ -305,7 +312,7 @@ function drawList() {
     const cls = 'state '+tone(state);
     if (badge.className!==cls) badge.className = cls;
     setText(badge,state);
-    const heading=card.querySelector('h2');
+    const heading=card.querySelector(view==='sessions'?'h2':'.card-select');
     const summary=card.querySelector('p');
     if (view!=='nodes') setText(card.querySelector('.memo'),record.memo_title || '—');
     if (view==='sessions') {
@@ -321,8 +328,7 @@ function drawList() {
       setText(summary,view==='runs' ? [record.hostname,date(record.started_at),record.fail_reason].filter(Boolean).join(' · ') :
         [record.hostname,record.account_id,record.last_error || record.event_type,'Attempts: '+record.attempts].filter(Boolean).join(' · '));
     }
-    const active = String(id===selected);
-    if (card.getAttribute('aria-current')!==active) card.setAttribute('aria-current',active);
+    if (view!=='sessions') markSelected(card);
   });
   for (const card of existing.values()) card.remove();
   setText($('#empty'),view==='sessions' && !sessionsAvailable ? 'Update Angel Hub to view sessions.' : records.length ? '' : !snapshot ? 'No data' : query ? 'No matching records' : 'No records yet');
@@ -430,9 +436,7 @@ function drawTimeline() {
       const step='#'+run.step;
       const title=element('h2','','tm-panel__title');
       const name=[step,label===step?null:label,short(run.run_id),run.is_test?'TEST':null].filter(Boolean).join(' · ');
-      const button=detailsButton(run.run_id,name,'step-select');
-      button.setAttribute('aria-controls','detail');
-      title.append(button);
+      title.append(detailsButton(run.run_id,name));
       heading.append(title,element('span',run.state,'state '+tone(run.state)));
       const body=element('div','','tm-panel__body');
       const summary=element('div','','step-summary');
@@ -449,13 +453,7 @@ function drawTimeline() {
   }
   for(const stale of previous.values()) stale.remove();
   selected=current?.run_id;
-  for (const item of list.children) {
-    const active=String(item.dataset.id===selected);
-    if (item.getAttribute('aria-current')!==active) {
-      item.setAttribute('aria-current',active);
-      item.querySelector('button').setAttribute('aria-pressed',active);
-    }
-  }
+  for (const item of list.children) markSelected(item);
   showDetails(current);
   showEvents(grouped.get(selected) ?? []);
   setText($('#timeline-note'),index?'':'No matching runs');

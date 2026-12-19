@@ -47,6 +47,7 @@ header .tm-btn {font-size:12px;padding:5px}
 #workspace {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;align-items:start}
 #workspace>* {min-width:0;overflow-wrap:anywhere}
 #list {display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+#list article {position:relative}
 #list .tm-panel__head {gap:12px;flex-wrap:wrap}
 #list .tm-panel__title {min-width:0}
 #workspace [aria-current=true] {border-color:var(--tm-accent)}
@@ -85,8 +86,9 @@ header strong {font-size:13px}
 .test-tag {color:var(--tm-warning);font:600 12px var(--tm-font-mono)}
 #workspace.sessions {grid-template-columns:minmax(0,1fr)}
 .session-card,summary {cursor:pointer}
-.session-card:hover {border-color:var(--tm-accent)}
-.session-link {margin-left:12px}
+#list article:hover {border-color:var(--tm-accent)}
+.session-link a {position:relative;z-index:1}
+#list p:has(+ .memo[hidden]) {margin-bottom:0}
 #identifiers {margin-block:12px}
 details {overflow-wrap:anywhere;color:var(--tm-text-2)}
 summary {font-weight:600;margin-bottom:8px}
@@ -99,10 +101,10 @@ summary {font-weight:600;margin-bottom:8px}
 }
 #steps li::before {content:'';position:absolute;left:-32px;top:12px;width:12px;height:12px;border-radius:50%;background:var(--tm-accent);border:2px solid var(--tm-canvas)}
 #steps .tm-panel__head {flex-wrap:wrap}
-#steps .step-select {background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
-#steps .step-select::after {content:"";position:absolute;inset:0}
-#steps .step-select:focus-visible {outline:none}
-#steps .step-select:focus-visible::after {outline:2px solid var(--tm-accent);outline-offset:3px}
+.card-select {background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere;min-width:0}
+.card-select::after {content:"";position:absolute;inset:0}
+.card-select:focus-visible {outline:none}
+.card-select:focus-visible::after {outline:2px solid var(--tm-accent);outline-offset:3px}
 #steps li:hover {border-color:var(--tm-accent)}
 #steps .step-summary {display:flex;align-items:center;margin-top:8px;gap:8px}
 #steps .memo {margin:0;flex:1;min-width:0}
