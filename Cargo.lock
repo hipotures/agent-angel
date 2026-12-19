@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "angel-cli"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "angel-core",
  "angel-drivers",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "angel-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-trait",
  "serde",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "angel-drivers"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "angel-core",
  "async-trait",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "angel-hub"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "angel-core",
  "angel-drivers",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "angel-node"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "angel-core",
  "angel-drivers",

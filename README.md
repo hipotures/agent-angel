@@ -6,13 +6,15 @@ koordynuje węzły i wybudzenia. Agent i obliczenia działają na tej samej VM.
 
 ## Podgląd
 
-Hub udostępnia panel tylko do odczytu pod ścieżką `/` na tym samym porcie co API.
+Hub udostępnia panel pod ścieżką `/` na tym samym porcie co API.
 Domyślny adres w HomeStack to `http://angel.homestack.app:8080/`.
 Laravel Rust 0.2 uruchamia aplikację i obsługuje `/healthz`. Axum obsługuje
 panel, API i WebSocket. Binarka zawiera The Mechanics 0.1.12 i fonty IBM Plex.
 
 Panel odświeża węzły, zadania i wybudzenia co 5 sekund. Status APPROVED oznacza
-zatwierdzenie węzła. Kolumna „Ostatni kontakt” pokazuje ostatnią aktualizację.
+zatwierdzenie węzła. Pole „Last seen” pokazuje ostatni kontakt.
+W sekcji Nodes można zatwierdzić pojedynczy węzeł PENDING po sprawdzeniu jego ID.
+Dashboard służy wyłącznie do podglądu.
 Wykres z 24 godzin i liczniki zadań obejmują maksymalnie 1000 ostatnich zadań.
 W razie błędu panel zachowuje ostatni odczyt i oznacza dane jako nieaktualne.
 

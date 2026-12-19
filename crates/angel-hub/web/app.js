@@ -1,3 +1,4 @@
+import { confirmDialog } from './vendor/the-mechanics/the-mechanics.js';
 const $ = selector => document.querySelector(selector);
 const element = (tag, text, cls = '') => {
   const el = document.createElement(tag);
@@ -5,41 +6,155 @@ const element = (tag, text, cls = '') => {
   el.className = cls;
   return el;
 };
-const date = seconds => seconds ? new Date(seconds * 1000).toLocaleString('pl-PL') : '—';
+const date = seconds => seconds ? new Date(seconds * 1000).toLocaleString('en-GB') : '—';
 const columns = {
-  nodes: {hostname:'Węzeł',status:'Status',last_seen_at:'Ostatni kontakt',capabilities:'Możliwości',id:'ID węzła'},
-  runs: {hostname:'Węzeł',state:'Stan',started_at:'Start',finished_at:'Koniec',exit_code:'Kod',fail_reason:'Przyczyna',wake_state:'Wybudzenie',run_id:'ID zadania',session_id:'Sesja',account_id:'Konto'},
-  wakes: {account_id:'Konto',state:'Stan',event_type:'Zdarzenie',attempts:'Próby',next_attempt_at:'Kolejna próba',last_error:'Ostatni błąd',run_id:'ID zadania',id:'ID wybudzenia'}
+  nodes: {hostname:'Node',status:'Status',last_seen_at:'Last seen',capabilities:'Capabilities',id:'Node ID'},
+  runs: {hostname:'Node',state:'State',started_at:'Start',finished_at:'Finished',exit_code:'Exit code',fail_reason:'Failure reason',wake_state:'Wake',run_id:'Run ID',session_id:'Session',account_id:'Account'},
+  wakes: {account_id:'Account',state:'State',event_type:'Event',attempts:'Attempts',next_attempt_at:'Next attempt',last_error:'Last error',run_id:'Run ID',id:'Wake ID'}
 };
-let view = 'nodes', snapshot, timer;
-function drawTable() {
-  const query = $('#search').value.toLowerCase().trim();
-  const header = document.createElement('tr');
-  for (const name of Object.values(columns[view])) header.append(element('th',name));
-  $('thead').replaceChildren(header);
-  const rows = document.createDocumentFragment();
-  for (const record of snapshot?.[view] ?? []) {
-    const row = document.createElement('tr');
-    const values = [];
-    for (const key of Object.keys(columns[view])) {
-      let value = record[key];
-      if (key.endsWith('_at')) value = date(value);
-      if (Array.isArray(value)) value = value.join(', ');
-      values.push(value);
-      const cell = element('td',value);
-      if (value && ['status','state','wake_state'].includes(key)) {
-        const color = ['FAILED','HUNG','REVOKED'].includes(value) ? 'bad'
-          : ['APPROVED','RUNNING','DONE','ACKED'].includes(value) ? 'good' : 'wait';
-        cell.replaceChildren(element('span',value,'state '+color));
-      }
-      row.append(cell);
+let view = 'nodes', snapshot, timer, refreshing = false;
+function setText(el, value) {
+  if (el.textContent !== String(value)) el.textContent = value;
+}
+function setStatus(state, message) {
+  if ($('#status').className !== state) $('#status').className = state;
+  setText($('#status'), message);
+}
+const labels = {dashboard:'Dashboard',nodes:'Nodes',runs:'Runs',wakes:'Wakes'};
+const keyOf = row => row.id ?? row.run_id;
+const display = (row,key) => key.endsWith('_at') ? date(row[key])
+  : Array.isArray(row[key]) ? row[key].join(', ') : row[key] ?? '—';
+const tone = state => ['FAILED','HUNG','REVOKED'].includes(state) ? 'bad'
+  : ['APPROVED','RUNNING','DONE','ACKED'].includes(state) ? 'good' : 'wait';
+
+function recent(runs) {
+  const body = $('tbody');
+  const latest = runs.slice(0,5);
+  latest.forEach((run,i) => {
+    const row = body.rows[i] || body.insertRow();
+    ['hostname','state','started_at','finished_at','exit_code','run_id'].forEach((key,j)=>{
+      const cell = row.cells[j] || row.insertCell();
+      setText(cell,display(run,key));
+      if (key==='state' && cell.className!==tone(run.state)) cell.className=tone(run.state);
+    });
+  });
+  while (body.rows.length>latest.length) body.deleteRow(-1);
+  $('#info').hidden = !!latest.length;
+  setText($('#info'),'No runs yet');
+}
+
+let selected, approvalPending = false;
+function showDetails(record) {
+  const detail = $('#detail');
+  detail.hidden = !record;
+  if (!record) return;
+  const fields = detail.querySelector('dl');
+  if (detail.dataset.view !== view) {
+    detail.dataset.view = view;
+    fields.replaceChildren();
+    for (const label of Object.values(columns[view])) {
+      fields.append(element('dt',label,'tm-label'),element('dd',''));
     }
-    if (values.join(' ').toLowerCase().includes(query)) rows.append(row);
   }
-  const count = rows.childElementCount;
-  $('tbody').replaceChildren(rows);
-  $('#info').textContent = !snapshot ? 'Brak danych z Huba' : count ? 'Liczba wyników: '+count :
-    query ? 'Brak pasujących wyników' : {nodes:'Brak węzłów',runs:'Brak zadań',wakes:'Brak wybudzeń'}[view];
+  Object.keys(columns[view]).forEach((key,i)=>setText(fields.children[2*i+1],display(record,key)));
+  const actions = $('#actions');
+  if (view!=='nodes' || record.status!=='PENDING') {
+    actions.firstChild?.remove();
+  } else if (!actions.firstChild) {
+    const button = element('button','Approve node','tm-btn tm-btn--primary');
+    button.onclick = approve;
+    actions.append(button);
+  }
+}
+async function approve() {
+  const node = snapshot.nodes.find(n=>n.id===selected);
+  if (approvalPending || view!=='nodes' || node?.status!=='PENDING') return;
+  approvalPending = true;
+  try {
+    const ok = await confirmDialog({title:'Approve this node?',body:node.hostname+' · '+node.id,
+      confirm:'Approve',cancel:'Cancel'});
+    if (!ok || view!=='nodes' || node.id!==selected ||
+        !snapshot.nodes.some(n=>n.id===node.id && n.status==='PENDING')) return;
+    const response = await fetch('/api/v1/nodes/'+encodeURIComponent(node.id)+'/approve',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(8000)
+    });
+    if (!response.ok || (await response.json()).changed!==1) throw Error();
+    if (view==='nodes' && selected===node.id) {
+      $('#actions').replaceChildren();
+      setText($('#message'),'Node approved.');
+    }
+    await refresh();
+  } catch {
+    if (view==='nodes' && selected===node.id) setText($('#message'),'Could not confirm approval. Check the node status.');
+  } finally { approvalPending=false; }
+}
+function makeCard(id) {
+  const card = element('article','','tm-panel');
+  card.dataset.id = id;
+  const head = element('div','','tm-panel__head');
+  head.append(element('h2','','tm-panel__title'),element('span',''));
+  const body = element('div','','tm-panel__body');
+  const button = element('button','Details','tm-btn tm-btn--sm tm-btn--ghost');
+  button.onclick = () => {
+    selected = id;
+    setText($('#message'),'');
+    drawList();
+    if (matchMedia('(max-width:899px)').matches) $('#detail').scrollIntoView();
+  };
+  body.append(element('p',''),button);
+  card.append(head,body);
+  return card;
+}
+function drawList() {
+  if (view==='dashboard') return;
+  const query = $('#search').value.toLowerCase().trim();
+  const records = (snapshot?.[view] ?? []).filter(row=>!query ||
+    Object.keys(columns[view]).some(k=>String(display(row,k)).toLowerCase().includes(query)));
+  const list = $('#list');
+  const existing = new Map(Array.from(list.children,card=>[card.dataset.id,card]));
+  const current = records.find(r=>keyOf(r)===selected) ?? records[0];
+  if (selected!==(current && keyOf(current))) setText($('#message'),'');
+  selected = current && keyOf(current);
+  records.forEach((record,i)=>{
+    const id = keyOf(record);
+    const card = existing.get(id) ?? makeCard(id);
+    existing.delete(id);
+    if (list.children[i]!==card) list.insertBefore(card,list.children[i] ?? null);
+    const state = record.state ?? record.status;
+    const badge = card.querySelector('span');
+    const cls = 'state '+tone(state);
+    if (badge.className!==cls) badge.className = cls;
+    setText(badge,state);
+    setText(card.querySelector('h2'),view==='nodes' ? record.hostname :
+      view==='runs' ? record.hostname+' · '+id.slice(0,8) : (record.account_id ?? '—')+' · '+id.slice(0,8));
+    setText(card.querySelector('p'),view==='nodes' ? 'Last seen · '+date(record.last_seen_at) :
+      view==='runs' ? 'Start · '+date(record.started_at)+' · '+(record.fail_reason ?? record.session_id) :
+      (record.last_error || record.event_type || '—')+' · Attempts: '+record.attempts);
+    const active = String(id===selected);
+    if (card.getAttribute('aria-current')!==active) card.setAttribute('aria-current',active);
+  });
+  for (const card of existing.values()) card.remove();
+  setText($('#empty'),records.length ? '' : !snapshot ? 'No data' : query ? 'No matching records' : 'No records yet');
+  showDetails(current);
+}
+function navigate() {
+  const name = location.hash.slice(1);
+  view = Object.hasOwn(labels,name) ? name : 'dashboard';
+  selected = undefined;
+  $('#actions').replaceChildren();
+  $('#list').replaceChildren();
+  $('#search').value = '';
+  setText($('#message'),'');
+  setText($('h1'),labels[view]);
+  document.title = 'Agent Angel · '+labels[view];
+  for (const link of document.querySelectorAll('.tm-nav__item')) {
+    if (link.hash==='#'+view) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  $('#dashboard').hidden = view!=='dashboard';
+  $('#filter').hidden = $('#workspace').hidden = view==='dashboard';
+  if (snapshot) draw(snapshot);
+  window.scrollTo(0,0);
 }
 function drawChart(runs,now) {
   const start = now - 86400;
@@ -50,78 +165,99 @@ function drawChart(runs,now) {
   }
   const max = Math.max(...bins.map(([a,b,c]) => a+b+c));
   const chart = $('#chart');
-  chart.replaceChildren();
+
   bins.forEach((counts,i) => {
-    const hour = element('div','','hour');
-    const stack = element('div','','stack');
-    const label = new Date((start+i*3600)*1000).toLocaleTimeString('pl-PL',{hour:'2-digit',minute:'2-digit'});
-    const tip = label+' · Ukończone: '+counts[0]+' · Błędy i zawieszenia: '+counts[1]+' · Zatrzymane: '+counts[2];
-    hour.dataset.tmTip = tip;
-    hour.setAttribute('aria-label',tip);
-    hour.tabIndex = 0;
+    let hour = chart.children[i];
+    if (!hour) {
+      hour = element('div','','hour');
+      hour.tabIndex = 0;
+      const stack = element('div','','stack');
+      for (const tone of ['good','bad','']) stack.append(element('i','',tone));
+      hour.append(stack,element('span',''));
+      chart.append(hour);
+    }
+    const label = new Date((start+i*3600)*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
+    const tip = label+' · Completed: '+counts[0]+' · Failed or hung: '+counts[1]+' · Stopped: '+counts[2];
+    if (hour.dataset.tmTip !== tip) {
+      hour.dataset.tmTip = tip;
+      hour.setAttribute('aria-label',tip);
+    }
     counts.forEach((n,j) => {
-      const bar = element('i','',['good','bad',''][j]);
-      bar.style.height = (100*n/(max||1))+'%';
-      stack.append(bar);
+      const bar = hour.firstChild.children[j];
+      const height = (100*n/(max||1)).toFixed(3);
+      if (bar.dataset.height !== height) {
+        bar.dataset.height = height;
+        bar.style.height = height+'%';
+      }
     });
-    hour.append(stack,element('span',i%2===0 ? label : ''));
-    chart.append(hour);
+    setText(hour.lastChild,i%2===0 ? label : '');
   });
-  if (!max) {
-    const empty = document.createElement('p');
-    empty.append(element('span','Brak zakończonych zadań'));
-    chart.append(empty);
+  const empty = chart.querySelector('p');
+  if (max) empty?.remove();
+  else if (!empty) {
+    const note = document.createElement('p');
+    note.append(element('span','No finished runs'));
+    chart.append(note);
   }
 }
-function draw({nodes,runs,wakes}) {
+function draw({nodes,runs,wakes},previous) {
+  for (const key of Object.keys(columns)) setText($('#'+key+'-count'),snapshot[key].length);
+  if (view!=='dashboard') {
+    if (!previous || previous[view]!==snapshot[view]) drawList();
+    return;
+  }
   const now = Math.floor(Date.now()/1000)+1;
   const metrics = [
-    ['Zatwierdzone węzły',nodes.filter(n=>n.status==='APPROVED').length+' / '+nodes.length,'good'],
-    ['W toku',runs.filter(r=>r.state==='RUNNING').length,''],
-    ['Błędy i zawieszenia · 24 h',runs.filter(r=>['FAILED','HUNG'].includes(r.state) && r.finished_at>=now-86400).length,'bad'],
-    ['Wybudzenia bez potwierdzenia',wakes.filter(w=>w.state!=='ACKED').length,'wait']
+    ['Approved nodes',nodes.filter(n=>n.status==='APPROVED').length+' / '+nodes.length,'good'],
+    ['Running',runs.filter(r=>r.state==='RUNNING').length,''],
+    ['Failed or hung · 24 h',runs.filter(r=>['FAILED','HUNG'].includes(r.state) && r.finished_at>=now-86400).length,'bad'],
+    ['Unacknowledged wakes',wakes.filter(w=>w.state!=='ACKED').length,'wait']
   ];
-  $('#metrics').replaceChildren(...metrics.map(([label,value,color])=>{
-    const box = element('div','','tm-kpi');
-    box.append(element('div',label,'tm-kpi__label'),element('div',value,'tm-kpi__value '+(value?color:'')));
-    return box;
-  }));
+  metrics.forEach(([label,value,color],i)=>{
+    let box = $('#metrics').children[i];
+    if (!box) {
+      box = element('div','','tm-kpi');
+      box.append(element('div',label,'tm-kpi__label'),element('div',''));
+      $('#metrics').append(box);
+    }
+    const field = box.lastChild;
+    const cls = 'tm-kpi__value '+(value?color:'');
+    if (field.className !== cls) field.className = cls;
+    setText(field,value);
+  });
   drawChart(runs,now);
-  drawTable();
+  if (!previous || previous.runs !== runs) recent(runs);
 }
 async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
   clearTimeout(timer);
-  $('#refresh').disabled = true;
   try {
     const entries = await Promise.all(Object.keys(columns).map(async key=>{
       const response = await fetch('/api/v1/'+key,{cache:'no-store',signal:AbortSignal.timeout(4500)});
       if (!response.ok) throw Error(response.status);
       const rows = await response.json();
       if (!Array.isArray(rows)) throw Error('Invalid collection');
-      return [key,rows];
+      const old = snapshot?.[key];
+      return [key, old && JSON.stringify(old) === JSON.stringify(rows) ? old : rows];
     }));
+    const previous = snapshot;
     snapshot = Object.fromEntries(entries);
-    draw(snapshot);
-    $('#time').textContent = 'Ostatni odczyt · '+new Date().toLocaleTimeString('pl-PL');
-    $('#status').textContent = 'Połączono';
-    $('#status').className = 'live';
+    draw(snapshot,previous);
+    setText($('#time'), 'Last updated · '+new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}));
+    setStatus('live','Connected');
   } catch {
-    $('#status').className = 'error';
-    $('#status').textContent = snapshot ? 'Dane nieaktualne' : 'Błąd odczytu';
-    if (!snapshot) drawTable();
+    setStatus('error',snapshot ? 'Data out of date' : 'Connection failed');
+    if (!snapshot) drawList();
   } finally {
-    $('#refresh').disabled = false;
+    refreshing = false;
     timer = setTimeout(refresh,5000);
   }
 }
-for (const tab of document.querySelectorAll('[data-view]')) tab.onclick = () => {
-  $('.tm-tab[aria-selected=true]').setAttribute('aria-selected','false');
-  tab.setAttribute('aria-selected','true');
-  view = tab.dataset.view;
-  $('#search').value = '';
-  $('.scroll').scrollTo(0,0);
-  drawTable();
-};
+window.addEventListener('hashchange', navigate);
+$('#refresh').onclick = refresh;
+$('#search').oninput = drawList;
+navigate();
 const themes = $('#themes');
 try {
   const saved = localStorage.getItem('tm-theme');
