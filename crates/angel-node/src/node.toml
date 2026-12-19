@@ -1,0 +1,37 @@
+hub_url = "https://angel.homestack.app"
+driver = "herdr"
+metrics_url = "http://127.0.0.1:8790/health"
+
+[profiles.cpu-strict]
+gpu=false
+network=false
+memory_max_bytes=8589934592
+cpu_quota_pct=400
+tasks_max=512
+rlimit_as=17179869184
+rlimit_nofile=4096
+rlimit_fsize=8589934592
+seccomp="none"
+# progress={kind="file",relative_path=".a2/heartbeat"}
+
+[profiles.gpu-session]
+gpu=true
+network=false
+memory_max_bytes=34359738368
+cpu_quota_pct=800
+tasks_max=1024
+rlimit_nofile=8192
+rlimit_fsize=34359738368
+seccomp="none"
+
+[profiles.eval-untrusted]
+gpu=false
+network=false
+memory_max_bytes=1073741824
+cpu_quota_pct=100
+tasks_max=64
+rlimit_as=2147483648
+rlimit_nofile=128
+rlimit_fsize=16777216
+timeout_secs=120
+seccomp="strict-cpu"

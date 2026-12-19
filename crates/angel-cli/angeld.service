@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent Angel local supervisor
+After=network.target
+
+[Service]
+ExecStart=%h/.local/bin/angeld
+Restart=on-failure
+RestartSec=5
+UMask=0077
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

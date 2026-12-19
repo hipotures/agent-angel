@@ -1,0 +1,285 @@
+use angel_core::{protocol::*, *};
+use anyhow::{Result, bail, ensure};
+use axum::{
+    Json, Router,
+    extract::{
+        ConnectInfo, Path, Query, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::{Value as V, from_str as parse, json, to_string as encode};
+use sqlx::{Row, SqlitePool, query as q, query_scalar as scalar, sqlite::*};
+use std::{env, net::SocketAddr, sync::Arc, time::Duration};
+mod queue;
+#[derive(Clone)]
+struct Hub {
+    db: SqlitePool,
+    auto: Vec<ipnet::IpNet>,
+    quota: Arc<dyn QuotaProvider>,
+}
+struct ErrApi(anyhow::Error);
+impl<E: Into<anyhow::Error>> From<E> for ErrApi {
+    fn from(e: E) -> Self {
+        Self(e.into())
+    }
+}
+impl IntoResponse for ErrApi {
+    fn into_response(self) -> Response {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"error":self.0.to_string()})),
+        )
+            .into_response()
+    }
+}
+type Api = std::result::Result<Json<V>, ErrApi>;
+fn label(v: impl serde::Serialize) -> String {
+    json!(v).as_str().unwrap().to_owned()
+}
+fn decode<T: serde::de::DeserializeOwned>(v: String) -> Result<T> {
+    Ok(serde_json::from_value(V::String(v))?)
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("--version") {
+        println!("angel-hub {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let opts = SqliteConnectOptions::new()
+        .filename(env::var("A2_DB").unwrap_or("/data/angel.db".into()))
+        .create_if_missing(true)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(5))
+        .journal_mode(SqliteJournalMode::Wal);
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await?;
+    sqlx::raw_sql(include_str!("schema.sql"))
+        .execute(&db)
+        .await?;
+    let h = Hub {
+        db,
+        auto: env::var("A2_AUTO_APPROVE_CIDRS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::parse)
+            .collect::<std::result::Result<_, _>>()?,
+        quota: Arc::new(angel_drivers::HttpJsonQuotaProvider::new(
+            env::var("A2_QUOTA_URL").unwrap_or_default(),
+        )),
+    };
+    let worker = h.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = queue::tick(&worker).await {
+                eprintln!("queue: {e}")
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await
+        }
+    });
+    let app = Router::new()
+        .route(HEALTH, get(|| async { "ok" }))
+        .route(ENROLL, post(enroll))
+        .route(WS, get(ws))
+        .route(EVENTS, post(event))
+        .route("/api/v1/{collection}", get(list))
+        .route("/api/v1/{collection}/{id}/{action}", post(control))
+        .route("/api/v1/runs/{id}", get(run))
+        .route(DRAINS, post(drain))
+        .route("/api/v1/drains/{id}", axum::routing::delete(undrain))
+        .with_state(h);
+    let listener =
+        tokio::net::TcpListener::bind(env::var("A2_BIND").unwrap_or("0.0.0.0:8080".into())).await?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        tokio::select! { _=term.recv()=>{},_=tokio::signal::ctrl_c()=>{} }
+    })
+    .await?;
+    Ok(())
+}
+async fn enroll(
+    State(h): State<Hub>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(e): Json<Enrollment>,
+) -> Api {
+    let status = if h.auto.iter().any(|net| net.contains(&addr.ip())) {
+        "APPROVED"
+    } else {
+        "PENDING"
+    };
+    let status:String=scalar("INSERT INTO nodes(id,hostname,status,capabilities_json,last_seen_at) VALUES(?,?,?,?,unixepoch()) ON CONFLICT(id) DO UPDATE SET hostname=excluded.hostname, capabilities_json=excluded.capabilities_json,last_seen_at=unixepoch() RETURNING status").bind(e.node_id.to_string()).bind(e.hostname).bind(status).bind(encode(&e.capabilities)?).fetch_one(&h.db).await?;
+    Ok(Json(json!({"node_id":e.node_id,"status":status})))
+}
+async fn event(State(h): State<Hub>, Json(e): Json<Event>) -> Api {
+    queue::ingest(&h, &e).await?;
+    Ok(Json(json!(EventReceipt {
+        event_id: e.event_id
+    })))
+}
+async fn ws(State(h): State<Hub>, up: WebSocketUpgrade) -> Response {
+    up.on_upgrade(move |socket| async move {
+        if let Err(e) = channel(h, socket).await {
+            eprintln!("ws: {e}")
+        }
+    })
+}
+async fn channel(h: Hub, mut ws: WebSocket) -> Result<()> {
+    let Some(Ok(Message::Text(msg))) =
+        tokio::time::timeout(Duration::from_secs(10), ws.recv()).await?
+    else {
+        bail!("expected hello")
+    };
+    let NodeFrame::Hello(e) = parse(&msg)? else {
+        bail!("expected hello")
+    };
+    let id = e.node_id.to_string();
+    let mut timer = tokio::time::interval(Duration::from_secs(2));
+    let mut sent = std::collections::HashSet::new();
+    loop {
+        tokio::select! {
+        _=timer.tick()=>{
+        let state:String=scalar("SELECT status FROM nodes WHERE id=?").bind(&id).fetch_one(&h.db).await?;
+        ws.send(Message::Text(encode(&HubFrame::Status(EnrollmentReply{node_id:e.node_id,status:decode(state.clone())?}))?.into())).await?;
+        if state=="REVOKED"{break}
+        if state=="APPROVED"{
+        let rows=scalar::<_,String>("SELECT body FROM commands c WHERE node_id=? AND done=0 AND (wake_id IS NULL OR EXISTS (SELECT 1 FROM wakes WHERE id=c.wake_id AND state='WAKING' AND next_attempt_at>unixepoch())) ORDER BY rowid").bind(&id).fetch_all(&h.db).await?;
+        for row in rows{let cmd:Command=parse(&row)?;if sent.insert(cmd.command_id){ws.send(Message::Text(encode(&HubFrame::Command(cmd))?.into())).await?}}
+        }
+        },
+        message=ws.recv()=>match message{
+        Some(Ok(Message::Text(m)))=>{let NodeFrame::Event(ev)=parse(&m)? else{bail!("expected event")};ensure!(ev.node_id==e.node_id,"wrong node");queue::ingest(&h,&ev).await?;ws.send(Message::Text(encode(&HubFrame::Received(ev.event_id))?.into())).await?},
+        Some(Ok(Message::Ping(_)|Message::Pong(_)))=>{},_=>break
+        }
+        }
+    }
+    Ok(())
+}
+type Params = std::collections::HashMap<String, String>;
+async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(p): Query<Params>) -> Api {
+    let sql = match name.as_str() {
+        "nodes" => {
+            "SELECT json_object('id',id,'hostname',hostname,'status',status,'capabilities',json(capabilities_json),'last_seen_at',last_seen_at) FROM nodes WHERE (?1 IS NULL OR status=?1)"
+        }
+        "runs" => RUNS_SQL,
+        "wakes" => {
+            "SELECT json_object('id',id,'run_id',run_id,'account_id',account_id,'state',state,'attempts',attempts,'event_type',event_type,'last_error',last_error,'next_attempt_at',next_attempt_at) FROM wakes ORDER BY rowid DESC"
+        }
+        "drains" => {
+            "SELECT json_object('id',id,'scope',scope_type,'value',scope_value,'reason',reason) FROM drains"
+        }
+        "commands" => {
+            "SELECT json_object('id',id,'run_id',run_id,'done',done,'error',error) FROM commands ORDER BY rowid DESC"
+        }
+        _ => return Err(anyhow::anyhow!("unknown collection").into()),
+    };
+    let mut query = scalar::<_, String>(sql);
+    if name == "nodes" {
+        query = query.bind(p.get("status"))
+    }
+    if name == "runs" {
+        query = query
+            .bind(p.get("id"))
+            .bind(p.get("node"))
+            .bind(p.get("session"))
+            .bind(
+                p.get("limit")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(1000)
+                    .clamp(1, 10000),
+            )
+    }
+    let rows = query.fetch_all(&h.db).await?;
+    Ok(Json(V::Array(
+        rows.iter()
+            .map(|r| parse(r))
+            .collect::<serde_json::Result<_>>()?,
+    )))
+}
+const RUNS_SQL: &str = "SELECT json_object('run_id',r.id,'session_id',session_id,'node_id',compute_node_id,'hostname',hostname,'state',state,'account_id',account_id,'exit_code',exit_code,'fail_reason',fail_reason,'started_at',started_at,'finished_at',finished_at,'pause_requested',json(iif(pause_requested,'true','false')),'stop_requested',json(iif(stop_requested,'true','false')),'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1)) FROM runs r JOIN nodes n ON n.id=r.compute_node_id WHERE (?1 IS NULL OR r.id=?1) AND (?2 IS NULL OR n.id=?2 OR hostname=?2) AND (?3 IS NULL OR session_id=?3) ORDER BY r.rowid DESC LIMIT ?4";
+async fn run(h: State<Hub>, Path(id): Path<String>) -> Api {
+    let Json(v) = list(
+        h,
+        Path("runs".into()),
+        Query(Params::from([("id".into(), id)])),
+    )
+    .await?;
+    Ok(Json(
+        v.get(0)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("unknown run"))?,
+    ))
+}
+async fn control(
+    State(h): State<Hub>,
+    Path((kind, id, act)): Path<(String, String, String)>,
+    Json(body): Json<V>,
+) -> Api {
+    let mut tx = h.db.begin().await?;
+    let value = match kind.as_str() {
+        "nodes" => {
+            let action: NodeAction = decode(act.to_uppercase())?;
+            let all = id == "all" && action == NodeAction::Approve;
+            let rows=q("SELECT id,status FROM nodes WHERE (id=?1 OR hostname=?1) AND NOT ?2 OR (?2 AND status='PENDING')").bind(id).bind(all).fetch_all(&mut *tx).await?;
+            if !all && rows.len() != 1 {
+                return Err(anyhow::anyhow!("unknown or ambiguous node").into());
+            }
+            for row in &rows {
+                let s: NodeState = decode(row.get(1))?;
+                q("UPDATE nodes SET status=? WHERE id=?")
+                    .bind(label(s.apply(action)?))
+                    .bind(row.get::<String, _>(0))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            json!({"changed":rows.len()})
+        }
+        "runs" => {
+            let node:String=scalar("SELECT compute_node_id FROM runs JOIN nodes ON nodes.id=runs.compute_node_id WHERE runs.id=? AND status='APPROVED' AND CASE WHEN ?='continue' THEN state IN ('STOPPED','HUNG','FAILED') ELSE state IN ('SUBMITTED','RUNNING','PAUSED') END").bind(&id).bind(&act).fetch_one(&mut *tx).await?;
+            let action = match act.as_str() {
+                "pause" => Action::Pause {
+                    reason: body["reason"].as_str().unwrap_or("operator").into(),
+                },
+                "unpause" => Action::Unpause,
+                "continue" => Action::Continue {
+                    no_wake: body["no_wake"] == true,
+                },
+                "stop" => Action::Stop {
+                    force: body["force"] == true,
+                },
+                _ => return Err(anyhow::anyhow!("unsupported action").into()),
+            };
+            let cmd = Command {
+                command_id: CommandId::random(),
+                run_id: serde_json::from_value(json!(id))?,
+                action,
+            };
+            queue::enqueue(&mut tx, &node, &cmd, None).await?;
+            q("UPDATE runs SET pause_requested=CASE ? WHEN 'pause' THEN 1 WHEN 'unpause' THEN 0 ELSE pause_requested END,stop_requested=stop_requested OR ?='stop' WHERE id=?").bind(&act).bind(&act).bind(id).execute(&mut *tx).await?;
+            json!(cmd)
+        }
+        _ => return Err(anyhow::anyhow!("unknown endpoint").into()),
+    };
+    tx.commit().await?;
+    Ok(Json(value))
+}
+async fn drain(State(h): State<Hub>, Json(req): Json<DrainRequest>) -> Api {
+    let value = json!(req.scope);
+    let id:String=scalar("INSERT INTO drains(id,scope_type,scope_value,reason) VALUES(?,?,?,?) ON CONFLICT(scope_type,scope_value) DO UPDATE SET reason=excluded.reason RETURNING id").bind(EventId::random().to_string()).bind(value["scope"].as_str()).bind(value["value"].as_str().unwrap_or("")).bind(req.reason).fetch_one(&h.db).await?;
+    Ok(Json(json!({"id":id})))
+}
+async fn undrain(State(h): State<Hub>, Path(id): Path<String>) -> Api {
+    let result = q("DELETE FROM drains WHERE id=?1 OR ?1='all'")
+        .bind(id)
+        .execute(&h.db)
+        .await?;
+    Ok(Json(json!({"removed":result.rows_affected()})))
+}

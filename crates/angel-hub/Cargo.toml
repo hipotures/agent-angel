@@ -1,0 +1,24 @@
+[package]
+name = "angel-hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum={version="0.8",features=["ws"]}
+sqlx={version="0.8",default-features=false,features=["runtime-tokio","sqlite"]}
+ipnet="2"
+angel-drivers.workspace=true
+anyhow.workspace=true
+tokio.workspace=true
+serde.workspace=true
+serde_json.workspace=true
+reqwest.workspace=true
+futures-util.workspace=true
+angel-core.workspace = true
+
+[dev-dependencies]
+angel-node.workspace = true

@@ -1,0 +1,149 @@
+# agent-angel
+
+Agent Angel nadzoruje lokalne obliczenia naukowe na Linuksie. `a2` to CLI,
+`angeld` to ta sama binarka uruchomiona jako usługa użytkownika, a `angel-hub`
+koordynuje węzły i wybudzenia. Agent i obliczenia działają na tej samej VM.
+
+## Uruchomienie
+
+Zbuduj workspace i przykładowego [runnera](crates/angel-node/examples/runner.rs).
+
+```sh
+cargo build --workspace --release --locked
+cargo build -p angel-node --example runner --release --locked
+```
+
+Lokalny Hub do testów w jednym terminalu można uruchomić bez kont AI.
+
+```sh
+mkdir -p "$HOME/.local/state/agent-angel"
+A2_DB="$HOME/.local/state/agent-angel/angel.db" \
+A2_BIND=127.0.0.1:8080 A2_AUTO_APPROVE_CIDRS=127.0.0.1/32 \
+target/release/angel-hub
+```
+
+Na VM wymagane są systemd użytkownika, cgroups v2 z delegacją CPU,
+pamięci i PID, Bubblewrap oraz dostępne przestrzenie nazw użytkownika.
+Instalator zapisuje pliki w katalogu domowym i włącza `angeld.service`.
+Dla działającej instalacji po zmianie konfiguracji lub binarki zaplanuj
+`systemctl --user restart angeld` po zakończeniu bieżących zadań.
+
+```sh
+target/release/a2 install --hub-url http://127.0.0.1:8080 --yes
+export PATH="$HOME/.local/bin:$PATH"
+a2 doctor --verify-sandbox
+a2 node list
+mkdir -p trial
+cp target/release/examples/runner trial/
+printf '%s\n' 'Sprawdź ukończenie 60 eksperymentów.' > trial/memo.md
+a2 submit --session-dir trial --memo memo.md --profile cpu-strict --no-wake -- ./runner
+a2 status --all
+```
+
+W trybie z agentem ustaw `A2_ACCOUNT` na ID profilu z agent-accounts
+i opcjonalnie `A2_AGENT` na `codex`, `claude`, `gemini` lub `antigravity`.
+Wybierz `--reset-session` zamiast `--no-wake`. Agent kończy turę po przyjęciu
+zlecenia. Procedury zawiera [skill a2](skills/a2/SKILL.md), instalowany
+w `~/.local/share/agent-angel/SKILL.md`. Wskaż ten plik w konfiguracji agenta.
+
+## Wdrożenie i limity
+
+[Manifest HomeStack](.homestack/services/angel/) używa schema 3 i lokalnego
+wolumenu 5G. Obraz można zbudować przez
+`podman build -t localhost/angel-hub:dev .`. Domyślnie serwer słucha na
+porcie 8080. Zapewnij UID 10001 prawo zapisu do /data. Baza SQLite używa
+WAL. Przed aktualizacją wykonaj kopię przez SQLite online backup lub po
+zatrzymaniu Huba. Healthcheck to `GET /healthz`.
+
+- `A2_QUOTA_URL` jest szablonem URL z polem `{id}`, np.
+  `http://agent-accounts:8080/api/v1/profiles/{id}/limits`. Hub odczytuje
+  `snapshot.limits` dla okien 300 i 10080 minut. Alternatywne ścieżki JSON
+  Pointer dla procentów pozostałego limitu ustawiają `A2_5H_POINTER`
+  i `A2_WEEKLY_POINTER`. Oba okna wymagają co najmniej 10%. Brak źródła,
+  błąd lub nieaktualny snapshot pozostawiają wybudzenie w kolejce.
+- `A2_AUTO_APPROVE_CIDRS` to lista sieci oddzielonych przecinkami.
+  Sprawdzany jest bezpośredni adres TCP. Nie dodawaj adresu proxy,
+  jeśli pośredniczy ono w rejestracji wielu niezaufanych klientów.
+- W HomeStack rozprowadź binarkę i [node.toml](crates/angel-node/src/node.toml)
+  do `~/.config/agent-angel/node.toml` na każdej VM. Uruchom `a2 install -y`.
+  Po refresh sprawdź linger i delegację kontrolerów przez doctor.
+  Węzeł wymaga pierwszego zatwierdzenia. Offline zachowuje ostatnią decyzję
+  dla danego adresu Huba. Połączenie wychodzące wymaga dostępu do HTTP i WS.
+- Na desktopie wystarczy binarka i `A2_HUB_URL`. Użyj `a2 node list --pending`,
+  `a2 node approve NAZWA`, `a2 status --all`, `a2 history --limit 20`,
+  `a2 wakes` i `a2 commands`. Polecenia sterujące zwracają ID polecenia,
+  a wynik wykonania na VM jest widoczny w `commands`.
+- `a2 drain --account ID`, `--node NAZWA` lub `--global` zatrzymuje nowe
+  wybudzenia. `a2 undrain ID` usuwa wybraną blokadę, `a2 undrain` wszystkie.
+
+## Protokół runnera
+
+Na granicy eksperymentu sprawdź najpierw `.a2/stop`, również podczas pauzy.
+Zapisz atomowo `.a2/checkpoint.json`, usuń stop i zakończ kodem 75.
+Przy `.a2/pause` zwolnij GPU, utwórz `.a2/paused` i sprawdzaj markery co 5 s.
+Po usunięciu pauzy usuń potwierdzenie. `a2 stop ID --force -y` zatrzymuje
+scope bez gwarancji zapisania checkpointu. `a2 continue ID --no-wake`
+wznawia bez konsoli. Opcjonalne `--resume-cmd '["./runner","--resume"]'`
+przekazuje się przy submit.
+
+Odkomentuj `progress` w profilu, jeśli runner aktualizuje plik wskazany
+przez `A2_HEARTBEAT`. Przy `kind="unix_socket"` podaj absolutny `host_path`
+gniazda kolektora, udostępnianego jako `A2_PROGRESS_SOCKET`. Kolektor
+potwierdza postęp aktualizacją `.a2/heartbeat`. Przy włączonej sieci
+`kind="http"` i `url` pozwalają obserwować zmiany pola JSON `heartbeat`.
+Samo `/health` mv-source informuje o dostępności telemetrii.
+
+Progi alarmu i zatrzymania wynoszą 15% i 2% i-nodów oraz 20 i 2 GB.
+Na wolumenach o pojemności do 20 GB progi miejsca wynoszą 15% i 2%.
+Wybieraj osobne katalogi sesji bez sekretów. Cała ich zawartość jest
+dostępna procesowi. Ograniczenia dotyczą obliczeń, a agent CLI ma
+uprawnienia użytkownika. MemoryMax dotyczy RAM. VRAM jest monitorowany.
+
+## Weryfikacja
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo test -p angel-cli --locked --test local -- --ignored
+cargo build --workspace --release --locked
+```
+
+## Kontrakt v1
+
+Typy komunikatów definiuje [angel-core](crates/angel-core/src/protocol.rs).
+Identyfikatory są UUID, czas zdarzeń jest w milisekundach od epoki Unix, a pola czasu w listach Huba w sekundach.
+Operator i węzły korzystają z zaufanego LAN. Każdy klient z dostępem do API
+może wykonywać operacje administracyjne i podawać cudzy UUID. Dostęp zewnętrzny
+wymaga Pangolin i zablokowania bezpośredniego dostępu do portu Huba.
+
+| Transport | Żądanie | Odpowiedź |
+| --- | --- | --- |
+| POST /api/v1/nodes/enroll | Enrollment | EnrollmentReply |
+| POST /api/v1/events | Event | EventReceipt |
+| GET /api/v1/ws | NodeFrame po upgrade | HubFrame |
+| GET /api/v1/runs/{id} | UUID | RunStatus |
+
+Węzeł zachowuje UUID w `~/.local/state/agent-angel/node_id`. Po połączeniu
+wysyła `HELLO` i odbiera `STATUS`. Tylko zatwierdzony węzeł otrzymuje polecenia.
+Potwierdzenie transportowe `RECEIVED` następuje po trwałym zapisie zdarzenia.
+Ponowienie zachowuje identyfikator zdarzenia lub polecenia. Odbiorca musi
+rozpoznać duplikat przed zmianą stanu. ACK agenta dotyczy konkretnego wake.
+
+## Reguły węzła
+
+- Agent i obliczenia są na tej samej VM. Operator może sterować zdalnie.
+- Przed resetem i wybudzeniem sterownik sprawdza tożsamość procesu i koniec tury.
+  Aktywne pisanie, trwająca tura i stan blocked wstrzymują wysyłkę.
+  Przy braku obsługi detekcji wymagane jest 5 s ciszy panelu.
+  Po 120 s pomijamy reset i raportujemy przyczynę. Wybudzenie wraca do kolejki.
+- Brak zadeklarowanego heartbeat przez 120 s powoduje alarm i żądanie pauzy.
+  Dopiero marker `.a2/paused` potwierdza pauzę. Przy izolacji sieci postęp
+  pochodzi z pliku w katalogu sesji lub jawnie podmontowanego gniazda Unix.
+- Wznowienie tworzy nowy run z zachowaniem oryginalnego argv i profilu.
+  Opcjonalny resume_cmd to osobny wektor argumentów. Runner otrzymuje
+  `A2_CONTINUE=1` i `A2_CHECKPOINT`. Flaga `--no-wake` wyłącza reset i wybudzenia,
+  zachowując raportowanie.
+- Daemon czyta stdout i stderr równolegle. Każdy strumień ma bieżący plik
+  i jedną poprzednią generację, domyślnie po 16 MiB. Katalog logów jest
+  osobny dla każdego uruchomienia i pozostaje poza zasięgiem procesu.

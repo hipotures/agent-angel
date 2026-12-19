@@ -1,0 +1,42 @@
+//! Pure wake scheduling rules, independent of the database and transport.
+use angel_core::*;
+
+pub fn quota_ready(decision: &QuotaDecision) -> bool {
+    decision.allowed
+        && [decision.remaining_5h_pct, decision.remaining_weekly_pct]
+            .into_iter()
+            .all(|p| p.is_some_and(|n| (10.0..=100.0).contains(&n)))
+}
+
+pub fn initial_wake(run: &RunSpec, drained: bool) -> Option<WakeState> {
+    (!run.no_wake).then_some(if drained {
+        WakeState::Held
+    } else {
+        WakeState::WaitingQuota
+    })
+}
+
+pub fn retry_secs(attempt: u32) -> u64 {
+    (30_u64 << attempt.min(5)).min(900)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn margin() {
+        let mut d = QuotaDecision {
+            allowed: true,
+            remaining_5h_pct: Some(10.),
+            remaining_weekly_pct: Some(10.),
+            retry_after_secs: None,
+        };
+        assert!(quota_ready(&d));
+        for v in [None, Some(9.), Some(f64::NAN)] {
+            d.remaining_weekly_pct = v;
+            assert!(!quota_ready(&d));
+        }
+        assert_eq!(retry_secs(0), 30);
+        assert_eq!(retry_secs(u32::MAX), 900);
+    }
+}

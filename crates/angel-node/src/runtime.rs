@@ -1,0 +1,769 @@
+use angel_core::{protocol::*, *};
+use angel_drivers::*;
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, from_slice, json, to_vec};
+use std::{
+    collections::{BTreeMap, HashSet},
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{UnixListener, UnixStream},
+};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+pub const DEFAULT: &str = include_str!("node.toml");
+#[derive(Deserialize)]
+pub struct Config {
+    pub hub_url: String,
+    pub driver: String,
+    pub metrics_url: Option<String>,
+    pub profiles: BTreeMap<String, SandboxPolicy>,
+}
+pub fn home() -> PathBuf {
+    std::env::home_dir().expect("home")
+}
+pub fn config_dir() -> PathBuf {
+    home().join(".config/agent-angel")
+}
+pub fn state() -> PathBuf {
+    home().join(".local/state/agent-angel")
+}
+pub fn config() -> Result<Config> {
+    let path = config_dir().join("node.toml");
+    let mut c: Config = if path.exists() {
+        toml::from_str(&fs::read_to_string(path)?)?
+    } else {
+        toml::from_str(DEFAULT)?
+    };
+    if let Ok(url) = env::var("A2_HUB_URL") {
+        c.hub_url = url
+    }
+    if let Ok(d) = env::var("A2_DRIVER") {
+        c.driver = d
+    }
+    for p in c.profiles.values() {
+        p.validate()?;
+    }
+    Ok(c)
+}
+pub fn default_profile() -> String {
+    if Path::new("/dev/nvidiactl").exists() {
+        "gpu-session"
+    } else {
+        "cpu-strict"
+    }
+    .into()
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+pub fn atomic(p: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = p.with_extension(EventId::random().to_string());
+    let mut f = fs::File::create_new(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(tmp, p)?;
+    Ok(())
+}
+fn boot() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default()
+}
+fn dir(id: RunId) -> PathBuf {
+    state().join("runs").join(id.to_string())
+}
+fn spool() -> PathBuf {
+    state().join("spool.jsonl")
+}
+#[derive(Serialize, Deserialize, Clone)]
+struct Record {
+    spec: RunSpec,
+    status: RunState,
+    boot: String,
+    start: i64,
+}
+impl Record {
+    fn save(&self) -> Result<()> {
+        atomic(&dir(self.spec.id).join("run.json"), &to_vec(self)?)
+    }
+    fn load(id: RunId) -> Result<Self> {
+        Ok(from_slice(&fs::read(dir(id).join("run.json"))?)?)
+    }
+    fn path(&self) -> &Path {
+        &self.spec.session.session_dir
+    }
+    fn transition(&mut self, n: &Node, event: RunEvent, exit_code: Option<i32>) -> Result<()> {
+        self.status = self.status.apply(event)?;
+        self.save()?;
+        n.emit(EventBody::Transition {
+            run_id: self.spec.id,
+            event,
+            exit_code,
+        })
+    }
+}
+struct Node {
+    id: NodeId,
+    c: Config,
+    lock: Mutex<()>,
+    active: Mutex<HashSet<PathBuf>>,
+    console: tokio::sync::Mutex<()>,
+}
+impl Node {
+    fn emit(&self, payload: EventBody) -> Result<()> {
+        let _g = self.lock.lock().unwrap();
+        let e = Event {
+            node_id: self.id,
+            event_id: EventId::random(),
+            created_at_ms: now(),
+            payload,
+        };
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(spool())?;
+        writeln!(f, "{}", serde_json::to_string(&e)?)?;
+        f.sync_data()?;
+        Ok(())
+    }
+    fn launch(self: &Arc<Self>, mut s: RunSpec) -> Result<RunId> {
+        s.validate()?;
+        ensure!(
+            fs::read_to_string(state().join("approval")).is_ok_and(|v| v == self.c.hub_url),
+            "node is not approved"
+        );
+        ensure!(s.agent_node_id == self.id, "foreign node");
+        let path = s.session.session_dir.clone();
+        ensure!(path.canonicalize()? == path, "noncanonical session");
+        s.memo_path = path.join(&s.memo_path).canonicalize()?;
+        ensure!(
+            s.memo_path.starts_with(&path)
+                && s.memo_path.is_file()
+                && !fs::read_to_string(&s.memo_path)?.trim().is_empty(),
+            "invalid memo"
+        );
+        let policy = self
+            .c
+            .profiles
+            .get(&s.profile)
+            .context("unknown profile")?
+            .clone();
+        let mut active = self.active.lock().unwrap();
+        ensure!(!active.contains(&path), "already running");
+        let a = control_dir(&path)?;
+        if s.continued_from.is_some() {
+            if a.join("pause").exists() {
+                ensure!(
+                    DiskInodeProbe.check_local(&path)?.status == Severity::Ok,
+                    "resource alarm active"
+                );
+                FileA2Control.clear_pause(&path)?;
+            }
+            for marker in ["paused", "stopped"] {
+                if a.join(marker).exists() {
+                    fs::remove_file(a.join(marker))?;
+                }
+            }
+        }
+        for name in ["pause", "paused", "stop", "stopped"] {
+            ensure!(!a.join(name).exists(), "pending marker {name}")
+        }
+        let session = a.join("session_id");
+        if session.exists() {
+            ensure!(session.symlink_metadata()?.is_file(), "bad session id");
+            s.session.id = from_slice(&fs::read(session)?)?
+        } else {
+            write_marker(&path, "session_id", &serde_json::to_string(&s.session.id)?)?
+        }
+        let id = s.id;
+        let mut base = super::command(&s)?;
+        if let Some(ProgressChannel::File { relative_path }) = &policy.progress {
+            base.env.insert(
+                "A2_HEARTBEAT".into(),
+                path.join(relative_path).display().to_string(),
+            );
+        }
+        let cmd = SystemdBwrapDriver.wrap(base, &policy)?;
+        fs::create_dir(dir(id))?;
+        let mut rec = Record {
+            spec: s,
+            status: RunState::Submitted,
+            start: now(),
+            boot: boot(),
+        };
+        rec.save()?;
+        self.emit(EventBody::Submitted {
+            spec: Box::new(rec.spec.clone()),
+        })?;
+        let mut proc = std::process::Command::new(&cmd.argv[0]);
+        proc.args(&cmd.argv[1..]).stdin(std::process::Stdio::null());
+        super::pipe_output(&mut proc);
+        let child = match proc.spawn() {
+            Ok(p) => p,
+            Err(e) => {
+                rec.transition(
+                    self,
+                    RunEvent::Failed {
+                        reason: Failure::Sandbox,
+                    },
+                    None,
+                )?;
+                return Err(e.into());
+            }
+        };
+        rec.transition(self, RunEvent::Started, None)?;
+        active.insert(path.clone());
+        if rec.spec.reset_session {
+            let n = self.clone();
+            let c = rec.spec.console.clone().unwrap();
+            tokio::spawn(async move {
+                let _g = n.console.lock().await;
+                if let Err(e) = send(&c, Agent(c.agent).reset_command()).await {
+                    eprintln!("reset {id}: {e}")
+                }
+            });
+        }
+        self.watch(rec, policy, Some(child));
+        Ok(id)
+    }
+    fn watch(self: &Arc<Self>, rec: Record, p: SandboxPolicy, child: Option<std::process::Child>) {
+        let n = self.clone();
+        let path = rec.path().to_owned();
+        tokio::spawn(async move {
+            if let Err(e) = monitor(&n, rec, p, child).await {
+                eprintln!("monitor: {e:#}")
+            }
+            n.active.lock().unwrap().remove(&path);
+        });
+    }
+    async fn action(self: &Arc<Self>, cmd: &protocol::Command) -> Result<()> {
+        let id = cmd.run_id;
+        let r = Record::load(id)?;
+        let path = r.path();
+        if r.status.terminal()
+            && matches!(
+                cmd.action,
+                Action::Pause { .. } | Action::Unpause | Action::Stop { .. }
+            )
+        {
+            bail!("run already finished")
+        }
+        match &cmd.action {
+            Action::Pause { reason } => FileA2Control.request_pause(path, reason)?,
+            Action::Unpause => {
+                ensure!(!dir(id).join("unsafe").exists(), "resource alarm active");
+                FileA2Control.clear_pause(path)?
+            }
+            Action::Stop { force: false } => FileA2Control.request_stop(path)?,
+            Action::Stop { force: true } => {
+                fs::write(dir(id).join("forced"), "")?;
+                kill(id).await?
+            }
+            Action::Continue { no_wake } => {
+                let checkpoint = control_dir(path)?.join("checkpoint.json");
+                ensure!(
+                    checkpoint.symlink_metadata()?.is_file(),
+                    "checkpoint required"
+                );
+                let _: Value = from_slice(&fs::read(checkpoint)?)?;
+                let alive = if !no_wake && let Some(c) = &r.spec.console {
+                    Terminal::new(&c.driver)?.is_alive(c).await?
+                } else {
+                    false
+                };
+                self.launch(super::resume(&r.spec, r.status, true, alive, *no_wake)?)?;
+            }
+            Action::WakeAgent { wake_id, context } => {
+                ensure!(!r.spec.no_wake && context.run_id == id, "wake disabled");
+                let _g = tokio::time::timeout(Duration::from_secs(15), self.console.lock()).await?;
+                let c = r.spec.console.context("console missing")?;
+                atomic(&dir(id).join("wake"), &to_vec(wake_id)?)?;
+                tokio::time::timeout(
+                    Duration::from_secs(95),
+                    send(&c, &Agent(c.agent).format_wakeup(context)),
+                )
+                .await??;
+            }
+            Action::ClearConsole => bail!("reset only allowed locally at submit"),
+        }
+        Ok(())
+    }
+}
+async fn send(c: &ConsoleRef, text: &str) -> Result<()> {
+    Ok(Terminal::new(&c.driver)?.guarded(c, text).await?)
+}
+fn scope(id: RunId) -> String {
+    format!("a2-run-{id}.scope")
+}
+async fn kill(id: RunId) -> Result<()> {
+    ensure!(
+        tokio::process::Command::new("systemctl")
+            .args(["--user", "stop", &scope(id)])
+            .status()
+            .await?
+            .success(),
+        "scope stop failed"
+    );
+    Ok(())
+}
+async fn group(id: RunId) -> Option<PathBuf> {
+    let output = tokio::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "--property=ControlGroup",
+            "--value",
+            &scope(id),
+        ])
+        .output()
+        .await
+        .ok()?;
+    let line = std::str::from_utf8(&output.stdout).ok()?.trim();
+    if !line.ends_with(&scope(id)) {
+        return None;
+    }
+    Some(Path::new("/sys/fs/cgroup").join(line.trim_start_matches('/')))
+}
+fn summary(r: &Record, reason: &str, metrics: &Value, peak: u64) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let log = dir(r.spec.id);
+    let mut tail = vec![];
+    if let Ok(mut f) = fs::File::open(log.join("stderr.log")) {
+        let size = f.metadata()?.len();
+        f.seek(SeekFrom::Start(size.saturating_sub(2048)))?;
+        f.read_to_end(&mut tail)?;
+    }
+    let lines = String::from_utf8_lossy(&tail);
+    let text = format!(
+        "run={} {:?} {reason}\nelapsed={}s peak_vram={peak}\nmetrics={metrics}\nlogs={}\n{}",
+        r.spec.id,
+        r.status,
+        (now() - r.start) / 1000,
+        log.display(),
+        lines
+            .lines()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let text = text.lines().take(20).collect::<Vec<_>>().join("\n");
+    atomic(&log.join("summary.txt"), text.as_bytes())?;
+    write_marker(r.path(), "summary.txt", &text)?;
+    Ok(())
+}
+async fn monitor(
+    n: &Node,
+    mut r: Record,
+    p: SandboxPolicy,
+    mut child: Option<std::process::Child>,
+) -> Result<()> {
+    use std::os::unix::process::ExitStatusExt;
+    let id = r.spec.id;
+    let mut wait = child.take().map(|mut c| {
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = super::logs::drain(&mut c, &dir(id), super::logs::DEFAULT_CHUNK_BYTES) {
+                eprintln!("logs: {e}")
+            }
+            c.wait()
+        })
+    });
+    let path = r.path().to_owned();
+    let mut metrics = json!({});
+    let mut peak = 0;
+    let mut alarms = HashSet::new();
+    let gpu = GpuNvmlProbe::default();
+    let mut failure = None;
+    let mut xid = if p.gpu { Some(xid_events()) } else { None };
+    let mut heartbeat = SystemTime::now();
+    let mut progress_value = None;
+    let mut last = None;
+    let exit = loop {
+        if let Some(task) = wait.as_mut() {
+            if task.is_finished() {
+                let s = task.await??;
+                break s.code().or_else(|| s.signal().map(|v| 128 + v));
+            }
+        } else if group(id).await.is_none() {
+            failure = Some(Failure::ProcessCrash);
+            break None;
+        }
+        if p.timeout_secs
+            .is_some_and(|s| (now() - r.start) / 1000 >= s as i64)
+        {
+            let _ = kill(id).await;
+            failure = Some(Failure::Timeout);
+        }
+        let paused = FileA2Control.is_paused(&path).unwrap_or(false);
+        if paused != (r.status == RunState::Paused) {
+            heartbeat = SystemTime::now();
+            r.transition(
+                n,
+                if paused {
+                    RunEvent::PausedMarkerCreated
+                } else {
+                    RunEvent::PausedMarkerRemoved
+                },
+                None,
+            )?;
+        }
+        if last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30)) {
+            last = Some(Instant::now());
+            let cg = group(id)
+                .await
+                .unwrap_or_else(|| PathBuf::from("/nonexistent"));
+            let pid = fs::read_to_string(cg.join("cgroup.procs"))
+                .ok()
+                .and_then(|s| s.lines().last()?.parse().ok())
+                .unwrap_or_default();
+            let ctx = ProbeContext {
+                run_id: id,
+                session_dir: &path,
+                pid,
+                paused,
+                cgroup: &cg,
+            };
+            let mut probes: Vec<&dyn HealthProbe> =
+                vec![&DiskInodeProbe, &CgroupOomProbe, &FdLeakProbe];
+            if p.gpu {
+                probes.push(&gpu)
+            }
+            let progress;
+            if let Some(channel) = &p.progress {
+                let relative_path = match channel {
+                    ProgressChannel::File { relative_path } => relative_path.clone(),
+                    ProgressChannel::UnixSocket { .. } => PathBuf::from(".a2/heartbeat"),
+                    ProgressChannel::Http { url } => {
+                        if !paused
+                            && let Ok(resp) = reqwest::Client::new()
+                                .get(url)
+                                .timeout(Duration::from_secs(2))
+                                .send()
+                                .await
+                            && resp.status().is_success()
+                            && let Ok(v) = resp.json::<Value>().await
+                            && let Some(value) = v.get("heartbeat")
+                            && !value.is_null()
+                            && progress_value.as_ref() != Some(value)
+                        {
+                            heartbeat = SystemTime::now();
+                            progress_value = Some(value.clone());
+                        }
+                        PathBuf::from(".a2/heartbeat")
+                    }
+                };
+                progress = MetricsHeartbeatProbe {
+                    start: heartbeat,
+                    path: relative_path,
+                };
+                probes.push(&progress)
+            }
+            if let Some(rx) = &mut xid
+                && let Ok(event) = rx.try_recv()
+            {
+                let report = ProbeReport {
+                    status: Severity::Critical,
+                    code: "GPU_XID".into(),
+                    summary: event.clone(),
+                    details_json: json!(event),
+                };
+                metrics["xid"] = json!(event);
+                let _ = FileA2Control.request_pause(&path, "GPU_XID");
+                let _ = summary(&r, "GPU_XID", &metrics, peak);
+                n.emit(EventBody::Alert { run_id: id, report })?;
+            }
+            let mut danger = false;
+            for probe in probes {
+                let mut report = match probe.check(&ctx).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        metrics[probe.name()] = json!({"error":e.to_string()});
+                        continue;
+                    }
+                };
+                metrics[probe.name()] = report.details_json.clone();
+                peak = peak.max(report.details_json["vram"].as_u64().unwrap_or_default());
+                if report.status == Severity::Ok {
+                    alarms.remove(&report.code);
+                    continue;
+                }
+                let code = report.code.clone();
+                let disk = code.starts_with("LOW_");
+                if disk {
+                    danger = true;
+                    let _ = fs::write(dir(id).join("unsafe"), &code);
+                }
+                let hard = report.status == Severity::Critical;
+                if hard && (disk || code == "OOM") {
+                    failure = Some(match code.as_str() {
+                        "LOW_INODES" => Failure::LowInodes,
+                        "LOW_DISK" => Failure::LowDisk,
+                        _ => Failure::Oom,
+                    });
+                    let _ = kill(id).await;
+                }
+                if alarms.insert(code.clone()) {
+                    if !hard || !disk {
+                        let _ = FileA2Control.request_pause(&path, &code);
+                    }
+                    if disk && !hard {
+                        let top = top(&path, code == "LOW_INODES").await;
+                        report.details_json["top"] = json!(top);
+                        metrics["top"] = json!(top);
+                    }
+                    let _ = summary(&r, &code, &metrics, peak);
+                    n.emit(EventBody::Alert { run_id: id, report })?;
+                }
+            }
+            if !danger {
+                let _ = fs::remove_file(dir(id).join("unsafe"));
+            }
+            if let Some(url) = &n.c.metrics_url {
+                metrics["mv_source"] = json!(
+                    reqwest::Client::new()
+                        .get(url)
+                        .timeout(Duration::from_secs(2))
+                        .send()
+                        .await
+                        .is_ok_and(|r| r.status().is_success())
+                );
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    let event = if dir(id).join("forced").exists() {
+        if alarms.contains("HUNG") {
+            RunEvent::HungTerminated
+        } else {
+            RunEvent::Failed {
+                reason: Failure::OperatorStop,
+            }
+        }
+    } else if let Some(reason) = failure {
+        RunEvent::Failed { reason }
+    } else {
+        match exit {
+            Some(75) => RunEvent::Stopped,
+            Some(0) if path.join(".a2/stopped").is_file() => RunEvent::Stopped,
+            Some(0) => RunEvent::Completed,
+            Some(137) => RunEvent::Failed {
+                reason: Failure::Oom,
+            },
+            _ => RunEvent::Failed {
+                reason: Failure::ExitCode,
+            },
+        }
+    };
+    r.status = r.status.apply(event)?;
+    r.save()?;
+    if let Err(e) = summary(&r, &format!("exit={exit:?} {event:?}"), &metrics, peak) {
+        eprintln!("summary: {e}")
+    }
+    n.emit(EventBody::Transition {
+        run_id: id,
+        event,
+        exit_code: exit,
+    })
+}
+fn approval(n: &Node, status: NodeState) -> Result<()> {
+    let path = state().join("approval");
+    if status == NodeState::Approved {
+        if fs::read_to_string(&path).ok().as_ref() != Some(&n.c.hub_url) {
+            atomic(&path, n.c.hub_url.as_bytes())?
+        }
+    } else if path.exists() {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+async fn session(n: &Arc<Node>) -> Result<()> {
+    let caps = ["/dev/nvidiactl", "/usr/bin/bwrap"]
+        .into_iter()
+        .filter(|s| Path::new(s).exists())
+        .map(String::from)
+        .chain([n.c.driver.clone()])
+        .collect();
+    let enroll = Enrollment {
+        node_id: n.id,
+        hostname: env::var("A2_NODE").unwrap_or(fs::read_to_string("/etc/hostname")?.trim().into()),
+        capabilities: caps,
+    };
+    let hub = n.c.hub_url.trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let reply = client
+        .post(format!("{hub}{ENROLL}"))
+        .json(&enroll)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<EnrollmentReply>()
+        .await?;
+    approval(n, reply.status)?;
+    ensure!(
+        matches!(reply.status, NodeState::Approved | NodeState::Disabled),
+        "node {:?}",
+        reply.status
+    );
+    let (mut socket, _) = connect_async(format!("{}{}", hub.replacen("http", "ws", 1), WS)).await?;
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&NodeFrame::Hello(enroll))?.into(),
+        ))
+        .await?;
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    let mut heartbeat = Instant::now();
+    let mut heard = Instant::now();
+    let mut status = reply.status;
+    loop {
+        tokio::select! {
+        _=tick.tick()=>{
+        ensure!(heard.elapsed()<Duration::from_secs(60),"lost WS");
+        if heartbeat.elapsed()>=Duration::from_secs(30){n.emit(EventBody::Heartbeat)?;heartbeat=Instant::now();}
+        for _ in 0..64{
+        let first={let _g=n.lock.lock().unwrap();fs::read_to_string(spool())?.lines().next().map(str::to_owned)};
+        let Some(line)=first else{break};
+        let e:Event=serde_json::from_str(&line)?;
+        let receipt=client.post(format!("{hub}{EVENTS}")).json(&e).send().await?.error_for_status()?.json::<EventReceipt>().await?;
+        ensure!(receipt.event_id==e.event_id,"wrong receipt");
+        let _g=n.lock.lock().unwrap();let data=fs::read_to_string(spool())?;
+        atomic(&spool(),data.split_once('\n').context("spool")?.1.as_bytes())?;
+        }
+        },
+        msg=socket.next()=>{
+        heard=Instant::now();
+        let m=msg.context("WS closed")??;
+        if m.is_close(){bail!("closed")}
+        if let Message::Text(t)=m{
+        match serde_json::from_str::<HubFrame>(&t)?{
+        HubFrame::Status(s)=>{status=s.status;approval(n,status)?;ensure!(status!=NodeState::Revoked,"revoked")},
+        HubFrame::Command(cmd) if status==NodeState::Approved=>{
+        let n=n.clone();tokio::spawn(async move{
+        let log=state().join("commands").join(cmd.command_id.to_string());
+        let error=match fs::File::create_new(&log){
+        Ok(_)=>{let e=n.action(&cmd).await.err().map(|e|e.to_string());let _=atomic(&log,&json!(e).to_string().into_bytes());e},
+        Err(_)=>fs::read(&log).ok().and_then(|v|from_slice(&v).ok()).unwrap_or_else(||Some("command interrupted".into()))
+        };
+        if let Err(e)=n.emit(EventBody::CommandResult{command_id:cmd.command_id,error}){eprintln!("result: {e}")}
+        });
+        },
+        _=>{}
+        }
+        }
+        }
+        }
+    }
+}
+pub async fn local(body: Value) -> Result<Value> {
+    let mut stream = UnixStream::connect(state().join("socket"))
+        .await
+        .context("angeld unavailable")?;
+    stream.write_all(format!("{body}\n").as_bytes()).await?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).await?;
+    let value: Value = serde_json::from_str(&line)?;
+    if let Some(e) = value["error"].as_str() {
+        bail!("{e}")
+    }
+    Ok(value)
+}
+fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
+    let v: Value = serde_json::from_str(data)?;
+    if let Some(id) = v.get("ack") {
+        let run_id: RunId = serde_json::from_value(id.clone())?;
+        let wake_id = from_slice(&fs::read(dir(run_id).join("wake")).context("no wake")?)?;
+        n.emit(EventBody::Ack { run_id, wake_id })?;
+        return Ok(json!({"acked":run_id}));
+    }
+    let spec = serde_json::from_value(v)?;
+    let id = n.launch(spec)?;
+    Ok(json!({"run_id":id,"state":"SUBMITTED"}))
+}
+pub async fn daemon() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(state())?;
+    fs::set_permissions(state(), fs::Permissions::from_mode(0o700))?;
+    let lock = fs::File::create(state().join("lock"))?;
+    lock.try_lock()?;
+    for name in ["commands", "runs"] {
+        fs::create_dir_all(state().join(name))?;
+    }
+    fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(spool())?;
+    let sock = state().join("socket");
+    let _ = fs::remove_file(&sock);
+    let listener = UnixListener::bind(sock)?;
+    let n = Arc::new(Node {
+        id: super::node_id(&state())?,
+        c: config()?,
+        lock: Mutex::new(()),
+        active: Mutex::new(HashSet::new()),
+        console: tokio::sync::Mutex::new(()),
+    });
+    for d in fs::read_dir(state().join("runs"))? {
+        let file = d?.path().join("run.json");
+        if !file.exists() {
+            continue;
+        }
+        let mut rec: Record = from_slice(&fs::read(file)?)?;
+        if rec.status.terminal() {
+            continue;
+        }
+        if rec.boot != boot() || group(rec.spec.id).await.is_none() {
+            let reason = if rec.boot != boot() {
+                Failure::HostReboot
+            } else {
+                Failure::ProcessCrash
+            };
+            let _ = summary(&rec, &format!("{reason:?}"), &json!({}), 0);
+            rec.transition(&n, RunEvent::Failed { reason }, None)?;
+        } else {
+            let policy =
+                n.c.profiles
+                    .get(&rec.spec.profile)
+                    .context("missing profile")?
+                    .clone();
+            n.active.lock().unwrap().insert(rec.path().to_owned());
+            n.watch(rec, policy, None);
+        }
+    }
+    let hub = n.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = session(&hub).await {
+                eprintln!("hub: {e}")
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await
+        }
+    });
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let n = n.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.is_ok() {
+                let reply = handle(&n, &line).unwrap_or_else(|e| json!({"error":e.to_string()}));
+                let _ = reader
+                    .get_mut()
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await;
+            }
+        });
+    }
+}

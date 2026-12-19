@@ -1,0 +1,23 @@
+schema: 3
+id: angel
+name: Agent Angel
+image:
+  repository: ghcr.io/hipotures/agent-angel-hub
+runtime:
+  ports:
+    - name: http
+      port: 8080
+      protocol: tcp
+  healthcheck:
+    type: http
+    port: http
+    path: /healthz
+    expected_status: 200
+persistence:
+  mount: /data
+  size: 5G
+exposure:
+  pangolin:
+    port: http
+    name: Agent Angel
+    subdomain: angel

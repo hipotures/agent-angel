@@ -1,0 +1,12 @@
+schema: 3
+service: angel
+resources:
+  cores: 2
+  memory: 1G
+  swap: 0M
+  rootfs: 4G
+deployment:
+  hostname: angel
+  instances: 1
+  placement: single
+  state_model: local

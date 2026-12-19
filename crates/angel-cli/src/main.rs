@@ -1,0 +1,414 @@
+mod setup;
+mod shim;
+use angel_core::{protocol::*, *};
+use angel_drivers::Terminal;
+use angel_node::runtime::*;
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Parser, Subcommand};
+use serde_json::{Value, json};
+use std::{env, fs, path::PathBuf};
+#[derive(Parser)]
+#[command(
+    name = "a2",
+    version,
+    about = "Run and supervise scientific jobs on Agent Angel nodes"
+)]
+struct Cli {
+    #[arg(long, global = true)]
+    json: bool,
+    #[arg(long, short = 'y', global = true)]
+    yes: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+#[derive(Args)]
+struct Scope {
+    #[arg(long,conflicts_with_all=["account","global"])]
+    node: Option<String>,
+    #[arg(long, conflicts_with = "global")]
+    account: Option<String>,
+    #[arg(long)]
+    global: bool,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    Daemon,
+    Install {
+        #[arg(long)]
+        hub_url: Option<String>,
+        #[arg(long)]
+        driver: Option<String>,
+    },
+    Doctor {
+        #[arg(long)]
+        verify_sandbox: bool,
+    },
+    /// Submit a local job. Arguments after -- are passed without a shell.
+    Submit {
+        #[arg(long)]
+        memo: PathBuf,
+        #[arg(long)]
+        session_dir: PathBuf,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        reset_session: bool,
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        /// JSON argv array used when resuming from the checkpoint.
+        resume_cmd: Option<String>,
+        #[arg(long, conflicts_with = "reset_session")]
+        no_wake: bool,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    Ack {
+        id: String,
+    },
+    Status {
+        #[arg(long,conflicts_with_all=["node","id"])]
+        all: bool,
+        #[arg(long, conflicts_with = "id")]
+        node: Option<String>,
+        id: Option<String>,
+    },
+    History {
+        #[arg(long)]
+        node: Option<String>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    Pause {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    Unpause {
+        id: String,
+    },
+    Stop {
+        id: String,
+        #[arg(long)]
+        force: bool,
+    },
+    Continue {
+        id: String,
+        #[arg(long)]
+        no_wake: bool,
+    },
+    Drain {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(long, default_value = "operator")]
+        reason: String,
+    },
+    /// Remove one drain by ID, or all drains when omitted.
+    Undrain {
+        id: Option<String>,
+    },
+    Node {
+        #[command(subcommand)]
+        action: Nodes,
+    },
+    Wakes,
+    /// Show remote command outcomes, including rejection reasons.
+    Commands,
+}
+#[derive(Subcommand)]
+enum Nodes {
+    List {
+        #[arg(long)]
+        pending: bool,
+    },
+    Approve {
+        #[arg(conflicts_with = "all", required_unless_present = "all")]
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    Disable {
+        id: String,
+    },
+    Enable {
+        id: String,
+    },
+    Revoke {
+        id: String,
+    },
+}
+fn confirm(yes: bool) -> Result<()> {
+    if !yes {
+        eprintln!("Confirm [y/N]");
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s)?;
+        ensure!(matches!(s.trim(), "y" | "yes"), "cancelled")
+    }
+    Ok(())
+}
+async fn execute(cli: Cli) -> Result<Value> {
+    use Cmd::*;
+    if matches!(cli.cmd, Daemon) {
+        daemon().await?;
+        return Ok(Value::Null);
+    }
+    if let Install { hub_url, driver } = cli.cmd {
+        confirm(cli.yes)?;
+        return setup::install(hub_url, driver);
+    }
+    let c = config()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()?;
+    let base = format!("{}{API}", c.hub_url.trim_end_matches('/'));
+    let get = |s: &str| client.get(format!("{base}/{s}"));
+    let post = |s: &str| client.post(format!("{base}/{s}")).json(&json!({}));
+    let req = match cli.cmd {
+        Daemon | Install { .. } => unreachable!(),
+        Doctor { verify_sandbox } => return setup::doctor(&c, verify_sandbox).await,
+        Ack { id } => return local(json!({"ack":id})).await,
+        Submit {
+            memo,
+            session_dir,
+            profile,
+            account,
+            reset_session,
+            command,
+            resume_cmd,
+            no_wake,
+        } => {
+            let path = session_dir.canonicalize()?;
+            let node = angel_node::node_id(&state())?;
+            let console = if no_wake {
+                None
+            } else {
+                let driver = if env::var_os("A2_DRIVER").is_none()
+                    && env::var_os("HERDR_PANE_ID").is_none()
+                    && env::var_os("TMUX_PANE").is_some()
+                {
+                    "tmux"
+                } else {
+                    &c.driver
+                };
+                let mut target = Terminal::new(driver)?.detect_current().await?;
+                if let Some(a) = account {
+                    target.account_id = a
+                }
+                ensure!(!target.account_id.is_empty(), "set --account or A2_ACCOUNT");
+                Some(target)
+            };
+            let spec = RunSpec {
+                id: RunId::random(),
+                session: Session {
+                    id: SessionId::random(),
+                    name: path
+                        .file_name()
+                        .context("session directory")?
+                        .to_string_lossy()
+                        .into_owned(),
+                    compute_node_id: node,
+                    session_dir: path,
+                },
+                agent_node_id: node,
+                command,
+                resume_cmd: resume_cmd.map(|s| serde_json::from_str(&s)).transpose()?,
+                profile: profile.unwrap_or_else(default_profile),
+                memo_path: memo,
+                console,
+                reset_session,
+                no_wake,
+                continued_from: None,
+            };
+            return local(json!(spec)).await;
+        }
+        Status { id: Some(id), .. } => get(&format!("runs/{id}")),
+        Status { node, all, .. } => get("runs").query(&[(
+            "node",
+            node.or_else(|| {
+                if all {
+                    None
+                } else {
+                    fs::read_to_string(state().join("node_id"))
+                        .ok()
+                        .map(|s| s.trim().into())
+                }
+            }),
+        )]),
+        History {
+            node,
+            session,
+            limit,
+        } => get("runs").query(&[
+            ("node", node),
+            ("session", session),
+            ("limit", Some(limit.to_string())),
+        ]),
+        Pause { id, reason } => post(&format!("runs/{id}/pause")).json(&json!({"reason":reason})),
+        Unpause { id } => post(&format!("runs/{id}/unpause")),
+        Stop { id, force } => {
+            if force {
+                confirm(cli.yes)?
+            }
+            post(&format!("runs/{id}/stop")).json(&json!({"force":force}))
+        }
+        Continue { id, no_wake } => {
+            post(&format!("runs/{id}/continue")).json(&json!({"no_wake":no_wake}))
+        }
+        Wakes => get("wakes"),
+        Commands => get("commands"),
+        Node { action } => match action {
+            Nodes::List { pending } => {
+                get("nodes").query(&[("status", pending.then_some("PENDING"))])
+            }
+            Nodes::Approve { id, all } => {
+                if all {
+                    confirm(cli.yes)?
+                }
+                post(&format!("nodes/{}/approve", id.unwrap_or("all".into())))
+            }
+            Nodes::Disable { id } => post(&format!("nodes/{id}/disable")),
+            Nodes::Enable { id } => post(&format!("nodes/{id}/enable")),
+            Nodes::Revoke { id } => {
+                confirm(cli.yes)?;
+                post(&format!("nodes/{id}/revoke"))
+            }
+        },
+        Drain { scope, reason } => {
+            let scope = if let Some(name) = scope.node {
+                let rows = get("nodes").send().await?.json::<Vec<Value>>().await?;
+                let matches: Vec<_> = rows
+                    .iter()
+                    .filter(|v| v["id"] == name || v["hostname"] == name)
+                    .collect();
+                ensure!(matches.len() == 1, "missing or ambiguous node");
+                DrainScope::Node(serde_json::from_value(matches[0]["id"].clone())?)
+            } else if let Some(a) = scope.account {
+                DrainScope::Account(a)
+            } else {
+                DrainScope::Global
+            };
+            post("drains").json(&DrainRequest { scope, reason })
+        }
+        Undrain { id } => client.delete(format!("{base}/drains/{}", id.unwrap_or("all".into()))),
+    };
+    let response = req.send().await?;
+    if !response.status().is_success() {
+        bail!("{} {}", response.status(), response.text().await?)
+    }
+    Ok(response.json().await?)
+}
+fn human(value: &Value) {
+    fn cell(v: &Value) -> String {
+        match v {
+            Value::Null => "-".into(),
+            Value::String(s) => s.escape_debug().to_string(),
+            _ => v.to_string(),
+        }
+    }
+    match value {
+        Value::Array(rows) if rows.is_empty() => println!("No entries"),
+        Value::Array(rows) if rows[0].is_object() => {
+            let columns = rows[0]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut lines = vec![
+                columns
+                    .iter()
+                    .map(|k| k.to_ascii_uppercase())
+                    .collect::<Vec<_>>(),
+            ];
+            lines.extend(
+                rows.iter()
+                    .map(|row| columns.iter().map(|k| cell(&row[k])).collect()),
+            );
+            let widths = (0..columns.len())
+                .map(|i| {
+                    lines
+                        .iter()
+                        .map(|l| l[i].chars().count())
+                        .max()
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>();
+            for line in lines {
+                println!(
+                    "{}",
+                    line.iter()
+                        .zip(&widths)
+                        .map(|(s, w)| format!("{s:w$}"))
+                        .collect::<Vec<_>>()
+                        .join("  ")
+                        .trim_end()
+                );
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if k == "sandbox" {
+                    if let Some(profiles) = v.as_object() {
+                        for (name, tests) in profiles {
+                            println!("{name}");
+                            human(tests);
+                        }
+                    }
+                } else {
+                    println!("{k:18} {}", cell(v))
+                }
+            }
+        }
+        _ => println!("{}", cell(value)),
+    }
+}
+fn main() -> std::process::ExitCode {
+    let mut args = env::args().collect::<Vec<_>>();
+    if args[0].ends_with("angeld") {
+        args.insert(1, "daemon".into())
+    }
+    if args.get(1).is_some_and(|s| s == "_exec") {
+        eprintln!("{:?}", shim::exec(&args[2..]));
+        return std::process::ExitCode::FAILURE;
+    }
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(v) => v,
+        Err(e) if e.use_stderr() && args.iter().any(|a| a == "--json") => {
+            println!(
+                "{}",
+                json!({"schema_version":1,"ok":false,"error":{"code":"USAGE","message":e.to_string()}})
+            );
+            return std::process::ExitCode::from(2);
+        }
+        Err(e) => e.exit(),
+    };
+    let json = cli.json;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    match rt.block_on(execute(cli)) {
+        Ok(v) => {
+            if json {
+                println!("{}", json!({"schema_version":1,"ok":true,"data":v}))
+            } else {
+                human(&v)
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if json {
+                println!(
+                    "{}",
+                    json!({"schema_version":1,"ok":false,"error":{"code":"A2_ERROR","message":format!("{e:#}")}})
+                )
+            } else {
+                eprintln!("{e:#}")
+            }
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

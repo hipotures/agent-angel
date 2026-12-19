@@ -1,0 +1,25 @@
+[package]
+name = "angel-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+toml.workspace=true
+clap={version="4",features=["derive"]}
+seccompiler="0.5"
+angel-node.workspace=true
+angel-core.workspace=true
+angel-drivers.workspace=true
+serde_json.workspace=true
+anyhow.workspace=true
+tokio.workspace=true
+reqwest.workspace=true
+nix.workspace=true
+
+[[bin]]
+name = "a2"
+path = "src/main.rs"

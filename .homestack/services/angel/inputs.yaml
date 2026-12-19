@@ -1,0 +1,22 @@
+schema: 3
+service: angel
+inputs:
+  - id: quota_url
+    label: Account limits URL
+    description: HTTP endpoint with {id} for the account profile.
+    type: string
+    required: true
+    min_length: 1
+    max_length: 1024
+    target:
+      type: environment
+      variable: A2_QUOTA_URL
+  - id: auto_approve_cidrs
+    label: Automatically approved networks
+    description: Comma separated list of trusted enrollment CIDRs.
+    type: string
+    required: false
+    max_length: 512
+    target:
+      type: environment
+      variable: A2_AUTO_APPROVE_CIDRS
