@@ -25,7 +25,7 @@ jobs:
     env:
       IMAGE: ghcr.io/hipotures/agent-angel-hub
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Build and verify Linux amd64 image
         run: |
           set -euo pipefail
@@ -38,7 +38,7 @@ jobs:
           echo "TAG=$version-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
           cid=$(docker run -d -p 127.0.0.1:18080:8080 "$IMAGE:latest")
           trap 'docker logs "$cid"; docker rm -f "$cid"' EXIT
-          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/healthz
+          curl --retry 10 --retry-all-errors --max-time 3 --retry-delay 1 -fsS http://127.0.0.1:18080/healthz
       - name: Push HomeStack build tag and latest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,3 +49,11 @@ jobs:
           docker push "$IMAGE:$TAG"
           docker push "$IMAGE:latest"
           echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check package visibility and anonymous pulls
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api users/hipotures/packages/container/agent-angel-hub --jq .visibility || true
+          if ! DOCKER_CONFIG=$(mktemp -d) docker pull "$IMAGE:$TAG"; then
+            echo "::warning::HomeStack requires public package visibility in GHCR."
+          fi
