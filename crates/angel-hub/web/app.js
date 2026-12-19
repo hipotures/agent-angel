@@ -269,7 +269,7 @@ function timelinePreview() {
   const runs = snapshot.runs.filter(run=>run.session_id===session.id);
   if (!runs.length || runs.length!==session.run_count) return null;
   // The runs list is newest first. Only the session endpoint includes events.
-  return {...session,runs:runs.reverse(),events:[],preview:true};
+  return {...session,runs:runs.reverse(),events:[]};
 }
 async function loadTimeline() {
   const name = sessionName;
@@ -298,6 +298,25 @@ async function loadTimeline() {
     if (timelineRequest===controller) timelineRequest=null;
   }
 }
+function updateEvents(item,history) {
+  const summary=item.querySelector('summary');
+  const events=item.querySelector('.events');
+  const counts=['ALERT','WAKE'].map(kind=>{
+    const count=history.filter(event=>event.kind===kind).length;
+    return count ? count+' '+kind+(count===1?'':'S') : '';
+  }).filter(Boolean);
+  setText(summary,['Details',...counts].join(' · '));
+  summary.classList.toggle('bad',history.some(event=>event.kind==='ALERT'));
+  history.forEach((event,i)=>{
+    const alert=event.kind==='ALERT';
+    const text=alert ? [event.code,event.summary] : [event.cause,event.state];
+    const row=events.children[i] ?? events.appendChild(element('p',''));
+    row.classList.toggle('bad',alert);
+    setText(row,[date(event.at),event.kind,...text].filter(Boolean).join(' · '));
+  });
+  while (events.children.length>history.length) events.lastChild.remove();
+}
+const stepContent = new WeakMap();
 function drawTimeline() {
   if (!sessionData) {
     setText($('#timeline-note'),'Loading session…');
@@ -320,40 +339,43 @@ function drawTimeline() {
   for (const run of runs) {
     const history=grouped.get(run.run_id) ?? [];
     const words=[run.session_name,run.run_name,run.hostname,run.memo_title,run.state,run.run_id,
-      ...history.flatMap(e=>[e.code,e.summary,e.state,e.cause])];
+      ...history.flatMap(e=>[e.kind,e.code,e.summary,e.state,e.cause])];
     if (query && !words.join(' ').toLowerCase().includes(query)) continue;
-    const li=element('li','','tm-panel');
-    li.dataset.id=run.run_id;
-    const heading=element('div','','tm-panel__head');
-    const label=stepName(run);
-    const step='#'+run.step;
-    heading.append(element('h2',[step,label===step?null:label,short(run.run_id),run.is_test?'TEST':null].filter(Boolean).join(' · '),'tm-panel__title'),
-      element('span',run.state,'state '+tone(run.state)));
-    const body=element('div','','tm-panel__body');
-    body.append(element('div',[date(run.started_at || run.created_at),run.finished_at && '→ '+date(run.finished_at)].filter(Boolean).join(' '),'stamp'),
-      element('p',run.memo_title || 'No memo title','memo'));
-    if (run.fail_reason) body.append(element('p',run.fail_reason,'bad'));
-    for (const event of history) {
-      const alert=event.kind==='ALERT';
-      const text=alert ? [event.code,event.summary] : [event.cause,event.state];
-      body.append(element('p',[date(event.at),event.kind,...text].filter(Boolean).join(' · '),alert?'bad':''));
-    }
-    const details=element('details','');
-    details.append(element('summary','Details'),element('div','Run ID · '+run.run_id));
-    if (run.memo_path) details.append(element('div',run.memo_path));
-    if (run.memo_sha256) details.append(element('div','SHA-256 · '+run.memo_sha256));
-    body.append(details);
-    li.append(heading,body);
     const old=previous.get(run.run_id);
     previous.delete(run.run_id);
-    if (old?.querySelector('details').open) details.open=true;
-    const item=old?.isEqualNode(li)?old:li;
-    if (old && old!==item) old.replaceWith(item);
+    const signature=JSON.stringify([run,zonePicker.value]);
+    let item=old;
+    if (!old || stepContent.get(old)!==signature) {
+      item=element('li','','tm-panel');
+      item.dataset.id=run.run_id;
+      const heading=element('div','','tm-panel__head');
+      const label=stepName(run);
+      const step='#'+run.step;
+      heading.append(element('h2',[step,label===step?null:label,short(run.run_id),run.is_test?'TEST':null].filter(Boolean).join(' · '),'tm-panel__title'),
+        element('span',run.state,'state '+tone(run.state)));
+      const body=element('div','','tm-panel__body');
+      body.append(element('div',[date(run.started_at || run.created_at),run.finished_at && '→ '+date(run.finished_at)].filter(Boolean).join(' '),'stamp'),
+        element('p',run.memo_title || 'No memo title','memo'));
+      if (run.fail_reason) body.append(element('p',run.fail_reason,'bad'));
+      const details=element('details','');
+      details.append(element('summary','Details'),element('div','Run ID · '+run.run_id));
+      if (run.memo_path) details.append(element('div',run.memo_path));
+      if (run.memo_sha256) details.append(element('div','SHA-256 · '+run.memo_sha256));
+      details.append(element('div','','events'));
+      body.append(details);
+      item.append(heading,body);
+      stepContent.set(item,signature);
+      if (old) {
+        details.open=old.querySelector('details').open;
+        old.replaceWith(item);
+      }
+    }
     if (list.children[index]!==item) list.insertBefore(item,list.children[index] ?? null);
+    updateEvents(item,history);
     index++;
   }
   for(const stale of previous.values()) stale.remove();
-  setText($('#timeline-note'),sessionData.preview?'Loading events…':index?'':'No matching runs');
+  setText($('#timeline-note'),index?'':'No matching runs');
 }
 
 function navigate() {
