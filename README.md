@@ -305,8 +305,11 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
 
 ### Configuration
 
-- Set `A2_QUOTA_URL` to a URL template containing `{id}`, such as
-  `http://agent-accounts:8080/api/v1/profiles/{id}/limits`. The Hub reads
+- HomeStack sets `A2_QUOTA_URL` from **Account limits URL** (`quota_url`).
+  The manifest default is `http://agent-accounts.homestack.app:8080/api/v1/profiles/{id}/limits`.
+  The Hub must be able to resolve this host. Saved application settings take
+  precedence on update. For an existing installation, correct any outdated
+  URL in HomeStack and keep the literal `{id}` placeholder. The Hub reads
   `snapshot.limits` for the 300-minute and 10,080-minute windows. Set
   `A2_5H_POINTER` and `A2_WEEKLY_POINTER` to override the JSON Pointer paths
   for the remaining percentages. Each window must have at least 10% remaining.
