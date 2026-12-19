@@ -104,6 +104,15 @@ pub const DRAINS: &str = "/api/v1/drains";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunStatus {
     #[serde(default)]
+    pub session_name: String,
+    #[serde(default)]
+    pub run_name: String,
+    #[serde(default)]
+    pub step: u64,
+    pub memo_title: Option<String>,
+    pub memo_path: Option<String>,
+    pub memo_sha256: Option<String>,
+    #[serde(default)]
     pub is_test: bool,
     pub run_id: RunId,
     pub session_id: SessionId,

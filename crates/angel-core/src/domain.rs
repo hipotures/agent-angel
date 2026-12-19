@@ -176,6 +176,14 @@ pub struct Session {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpec {
     #[serde(default)]
+    pub named_session: bool,
+    #[serde(default)]
+    pub run_name: Option<String>,
+    #[serde(default)]
+    pub memo_title: String,
+    #[serde(default)]
+    pub memo_sha256: String,
+    #[serde(default)]
     pub is_test: bool,
     pub id: RunId,
     pub session: Session,
@@ -189,8 +197,32 @@ pub struct RunSpec {
     pub no_wake: bool,
     pub continued_from: Option<RunId>,
 }
+/// Shared identifier alphabet for independent experiment producers.
+pub fn valid_session_name(name: &str) -> bool {
+    (1..=80).contains(&name.len())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
 impl RunSpec {
     pub fn validate(&self) -> Result<()> {
+        if self.named_session && !valid_session_name(&self.session.name) {
+            return Err(Error::Invalid(
+                "session name must contain 1-80 ASCII letters, digits, - or _",
+            ));
+        }
+        if let Some(name) = &self.run_name
+            && (name.trim().is_empty()
+                || name.chars().count() > 128
+                || name.chars().any(char::is_control)
+                || name.contains('/')
+                || matches!(name.as_str(), "." | ".."))
+        {
+            return Err(Error::Invalid(
+                "run name must be 1-128 printable characters without /",
+            ));
+        }
         if self.agent_node_id != self.session.compute_node_id {
             return Err(Error::Invalid("agent must be local"));
         }

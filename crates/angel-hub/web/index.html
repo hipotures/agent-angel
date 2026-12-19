@@ -28,6 +28,7 @@
 <div class="tm-nav__section tm-label">Workspace</div>
 <ul class="tm-nav">
 <li><a class="tm-nav__item" href="#dashboard">Dashboard</a></li>
+<li><a class="tm-nav__item" href="#sessions">Sessions <span id="sessions-count"></span></a></li>
 <li><a class="tm-nav__item" href="#nodes">Nodes <span id="nodes-count"></span></a></li>
 <li><a class="tm-nav__item" href="#runs">Runs <span id="runs-count"></span></a></li>
 <li><a class="tm-nav__item" href="#wakes">Wakes <span id="wakes-count"></span></a></li>
@@ -50,10 +51,17 @@
 <section class="tm-region">
 <div class="tm-region__head"><h2 class="tm-region__title">Recent runs</h2><a href="#runs">All runs →</a></div>
 <div class="scroll"><table class="tm-table tm-density-comfortable">
-<thead><tr><th>Node</th><th>Type</th><th>State</th><th>Start</th><th>Finished</th><th>Exit code</th><th>Run ID</th></tr></thead>
+<thead><tr><th>Session</th><th>Run</th><th>ID</th><th>Node</th><th>State</th><th>Start</th><th>Exit</th><th>Memo</th></tr></thead>
 <tbody></tbody></table></div>
 <p id="info"></p>
 </section>
+</div>
+<div id="timeline" hidden>
+  <div class="row"><a href="#sessions">← All sessions</a><span id="session-meta"></span>
+    <a id="charts" class="tm-btn tm-btn--sm" target="_blank" rel="noopener noreferrer" hidden>Open charts ↗</a>
+  </div>
+  <ol id="steps"></ol>
+  <p id="timeline-note" role="status"></p>
 </div>
 <div id="workspace" hidden>
 <div><div id="list"></div><p id="empty"></p></div>
@@ -61,6 +69,7 @@
 <div class="tm-panel__head"><h2 class="tm-panel__title">Details</h2></div>
 <div class="tm-panel__body">
 <dl></dl>
+<details id="identifiers"><summary>Full identifiers</summary><dl></dl></details>
 <div id="actions"></div>
 <p role="status" id="message"></p>
 </div>

@@ -39,9 +39,7 @@ pub async fn ingest(h: &Hub, e: &Event) -> Result<()> {
         EventBody::Submitted { spec: s } => {
             s.validate()?;
             ensure!(s.agent_node_id == e.node_id, "foreign run");
-            let session = &s.session;
-            q("INSERT INTO sessions(id,name,compute_node_id,session_dir) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated_at=unixepoch()").bind(session.id.to_string()).bind(&session.name).bind(&node).bind(session.session_dir.to_string_lossy().as_ref()).execute(&mut *db).await?;
-            q("INSERT INTO runs(id,session_id,compute_node_id,agent_node_id,state,spec,account_id) VALUES(?,?,?,?,'SUBMITTED',?,?)").bind(s.id.to_string()).bind(session.id.to_string()).bind(&node).bind(&node).bind(encode(s)?).bind(s.console.as_ref().map(|c|&c.account_id)).execute(&mut *db).await?;
+            sessions::insert(db, s).await?;
             Some(s.id)
         }
         EventBody::Transition {

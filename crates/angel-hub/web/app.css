@@ -80,3 +80,19 @@ header strong {font-size:13px}
 
 .test-setting {margin-top:16px;cursor:pointer}
 .test-tag {color:var(--tm-warning);font:600 12px var(--tm-font-mono)}
+#workspace.sessions {grid-template-columns:minmax(0,1fr)}
+.session-card,summary {cursor:pointer}
+.session-card:hover {border-color:var(--tm-accent)}
+.session-link {margin-left:12px}
+#identifiers {margin-block:12px}
+details {overflow-wrap:anywhere;color:var(--tm-text-2)}
+summary {font-weight:600;margin-bottom:8px}
+#steps {margin:24px 0 0 8px;padding:0 0 0 24px;border-left:2px solid var(--tm-line-2);list-style:none}
+#steps li {margin-bottom:20px;position:relative;overflow:visible;overflow-wrap:anywhere}
+#steps li::before {content:'';position:absolute;left:-32px;top:12px;width:12px;height:12px;border-radius:50%;background:var(--tm-accent);border:2px solid var(--tm-canvas)}
+#steps .tm-panel__head {flex-wrap:wrap}
+#steps .memo {font-size:15px}
+.stamp,#session-meta {color:var(--tm-text-3);font:12px var(--tm-font-mono)}
+#charts {margin-left:auto}
+#dashboard td:last-child {white-space:normal;min-width:16ch;overflow-wrap:anywhere;line-height:1.45}
+#dashboard td:nth-child(2) {white-space:normal;max-width:22ch;overflow-wrap:anywhere}

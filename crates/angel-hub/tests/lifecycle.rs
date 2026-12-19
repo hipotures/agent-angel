@@ -7,6 +7,10 @@ use std::time::Duration;
 fn sample() -> RunSpec {
     let node = NodeId::random();
     RunSpec {
+        named_session: false,
+        run_name: None,
+        memo_title: String::new(),
+        memo_sha256: String::new(),
         is_test: false,
         id: RunId::random(),
         session: Session {
@@ -37,6 +41,7 @@ fn submit_pause_stop_continue_and_ack() -> Result<()> {
     run.is_test = true;
     let first = command(&run)?;
     assert_eq!(first.argv, run.command);
+    assert_eq!(first.env["A2_SESSION"], run.session.name);
     assert!(!first.env.contains_key("A2_CONTINUE"));
     let running = RunState::Submitted.apply(RunEvent::Started)?;
     let silence = Some(Duration::from_secs(120));
@@ -203,6 +208,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         let p = Process(
             Command::new(env!("CARGO_BIN_EXE_angel-hub"))
                 .env("A2_DB", &db)
+                .env("A2_DASHBOARD_URL", "https://charts.example/s/{session}")
                 .env("A2_BIND", addr.to_string())
                 .env("A2_QUOTA_URL", &url)
                 .env("A2_AUTO_APPROVE_CIDRS", "")
@@ -349,6 +355,166 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .json::<Vec<RunStatus>>()
         .await?;
     assert_eq!(latest[0].run_id, list[1].run_id);
+    // One session can span directories. Its steps and memo snapshots are immutable.
+    let mut spec = sample();
+    spec.named_session = true;
+    spec.agent_node_id = list[1].node_id;
+    spec.session.compute_node_id = spec.agent_node_id;
+    spec.session.name = "f3-search".into();
+    spec.run_name = Some("baseline".into());
+    spec.memo_title = "Check baseline".into();
+    spec.memo_sha256 = "b".repeat(64);
+    let submit = |s: RunSpec| Event {
+        node_id: s.agent_node_id,
+        event_id: EventId::random(),
+        created_at_ms: 5000,
+        payload: EventBody::Submitted { spec: Box::new(s) },
+    };
+    let post_event = |body: Event| client.post(format!("{api}/submissions")).json(&body);
+    let event = submit(spec.clone());
+    let first = post_event(event.clone())
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(
+        post_event(event)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?,
+        first
+    );
+    let close = || {
+        client
+            .post(format!("{api}/sessions/f3-search/close"))
+            .json(&json!({}))
+    };
+    assert!(close().send().await?.status().is_client_error());
+    for payload in [
+        EventBody::Transition {
+            run_id: spec.id,
+            event: RunEvent::Started,
+            exit_code: None,
+        },
+        EventBody::Alert {
+            run_id: spec.id,
+            report: ProbeReport {
+                status: Severity::Warn,
+                code: "LOW_DISK".into(),
+                summary: "Disk space low".into(),
+                details_json: json!({}),
+            },
+        },
+        EventBody::Transition {
+            run_id: spec.id,
+            event: RunEvent::Completed,
+            exit_code: Some(0),
+        },
+    ] {
+        client
+            .post(format!("{api}/events"))
+            .json(&Event {
+                node_id: spec.agent_node_id,
+                event_id: EventId::random(),
+                created_at_ms: 6000,
+                payload,
+            })
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    let mut next = spec.clone();
+    next.session.session_dir = "/other".into();
+    next.session.id = SessionId::random();
+    next.run_name = None;
+    next.memo_title = "Check the second sample".into();
+    next.id = RunId::random();
+    next.is_test = true;
+    let mut foreign = next.clone();
+    foreign.session.compute_node_id = list[2].node_id;
+    foreign.agent_node_id = list[2].node_id;
+    assert!(
+        post_event(submit(foreign))
+            .send()
+            .await?
+            .status()
+            .is_client_error()
+    );
+    let second = post_event(submit(next.clone()))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(first["session_id"], second["session_id"]);
+    assert_eq!(second["run_name"], "#2");
+    let show = |tests: bool| client.get(format!("{api}/sessions/f3-search?include_tests={tests}"));
+    let data = show(true)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(data["run_count"], 2);
+    assert_eq!(data["memo_title"], next.memo_title);
+    assert_eq!(data["runs"][0]["memo_title"], spec.memo_title);
+    assert_eq!(data["runs"][0]["memo_sha256"], spec.memo_sha256);
+    assert_eq!(data["dashboard_url"], "https://charts.example/s/f3-search");
+    for kind in ["ALERT", "WAKE"] {
+        assert!(
+            data["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == kind)
+        );
+    }
+    let filtered = show(false)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(filtered["run_count"], 1);
+    assert_eq!(filtered["memo_title"], spec.memo_title);
+    let status = client
+        .get(format!("{api}/runs/baseline"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(status["run_id"], spec.id.to_string());
+    client
+        .post(format!("{api}/events"))
+        .json(&Event {
+            node_id: next.agent_node_id,
+            event_id: EventId::random(),
+            created_at_ms: 7000,
+            payload: EventBody::Transition {
+                run_id: next.id,
+                event: RunEvent::Failed {
+                    reason: Failure::Sandbox,
+                },
+                exit_code: None,
+            },
+        })
+        .send()
+        .await?
+        .error_for_status()?;
+    close().send().await?.error_for_status()?;
+    next.id = RunId::random();
+    assert!(
+        post_event(submit(next))
+            .send()
+            .await?
+            .text()
+            .await?
+            .contains("closed")
+    );
     drop(p);
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));

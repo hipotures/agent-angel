@@ -111,7 +111,26 @@ impl Record {
         })
     }
 }
+fn memo_metadata(path: &Path) -> Result<(String, String)> {
+    use sha2::{Digest, Sha256};
+    let text = fs::read_to_string(path)?;
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .context("empty memo")?;
+    let title = first
+        .strip_prefix("# ")
+        .unwrap_or(first)
+        .trim()
+        .chars()
+        .take(256)
+        .collect();
+    Ok((title, format!("{:x}", Sha256::digest(text.as_bytes()))))
+}
+
 struct Node {
+    launches: tokio::sync::Mutex<()>,
     id: NodeId,
     c: Config,
     lock: Mutex<()>,
@@ -135,7 +154,8 @@ impl Node {
         f.sync_data()?;
         Ok(())
     }
-    fn launch(self: &Arc<Self>, mut s: RunSpec) -> Result<RunId> {
+    async fn launch(self: &Arc<Self>, mut s: RunSpec) -> Result<RunId> {
+        let _launch = self.launches.lock().await;
         s.validate()?;
         ensure!(
             fs::read_to_string(state().join("approval")).is_ok_and(|v| v == self.c.hub_url),
@@ -146,19 +166,20 @@ impl Node {
         ensure!(path.canonicalize()? == path, "noncanonical session");
         s.memo_path = path.join(&s.memo_path).canonicalize()?;
         ensure!(
-            s.memo_path.starts_with(&path)
-                && s.memo_path.is_file()
-                && !fs::read_to_string(&s.memo_path)?.trim().is_empty(),
+            s.memo_path.starts_with(&path) && s.memo_path.is_file(),
             "invalid memo"
         );
+        (s.memo_title, s.memo_sha256) = memo_metadata(&s.memo_path)?;
         let policy = self
             .c
             .profiles
             .get(&s.profile)
             .context("unknown profile")?
             .clone();
-        let mut active = self.active.lock().unwrap();
-        ensure!(!active.contains(&path), "already running");
+        ensure!(
+            !self.active.lock().unwrap().contains(&path),
+            "already running"
+        );
         let a = control_dir(&path)?;
         if s.continued_from.is_some() {
             if a.join("pause").exists() {
@@ -178,10 +199,10 @@ impl Node {
             ensure!(!a.join(name).exists(), "pending marker {name}")
         }
         let session = a.join("session_id");
-        if session.exists() {
+        if !s.named_session && session.exists() {
             ensure!(session.symlink_metadata()?.is_file(), "bad session id");
             s.session.id = from_slice(&fs::read(session)?)?
-        } else {
+        } else if !s.named_session {
             write_marker(&path, "session_id", &serde_json::to_string(&s.session.id)?)?
         }
         let id = s.id;
@@ -192,7 +213,51 @@ impl Node {
                 path.join(relative_path).display().to_string(),
             );
         }
-        let cmd = SystemdBwrapDriver.wrap(base, &policy)?;
+        let mut cmd = SystemdBwrapDriver.wrap(base.clone(), &policy)?;
+        // The Hub serializes named submissions against close and assigns the next step.
+        // Never start a named run on a stale or unknown session.
+        let event = Event {
+            event_id: EventId::random(),
+            node_id: self.id,
+            created_at_ms: now(),
+            payload: EventBody::Submitted {
+                spec: Box::new(s.clone()),
+            },
+        };
+        let url = format!(
+            "{}/api/v1/submissions",
+            self.c.hub_url.trim_end_matches('/')
+        );
+        let client = reqwest::Client::new();
+        let post_submission = || {
+            client
+                .post(&url)
+                .timeout(Duration::from_secs(8))
+                .json(&event)
+                .send()
+        };
+        let mut result = post_submission().await;
+        // A dropped reply is safe to retry with the same event ID.
+        if result.as_ref().is_err_and(|e| !e.is_connect()) {
+            result = post_submission().await;
+        }
+        let registered = match result {
+            Ok(response) if response.status().is_success() => {
+                let data = response.json::<Value>().await?;
+                s.session.id = serde_json::from_value(data["session_id"].clone())?;
+                s.session.name = serde_json::from_value(data["session_name"].clone())?;
+                s.run_name = serde_json::from_value(data["run_name"].clone())?;
+                true
+            }
+            Ok(response) if !s.named_session && response.status().as_u16() == 404 => false,
+            Err(e) if !s.named_session && e.is_connect() => false,
+            Ok(response) => bail!("submission refused: {}", response.text().await?),
+            Err(e) => return Err(e.into()),
+        };
+        if base.env["A2_SESSION"] != s.session.name {
+            base.env.insert("A2_SESSION".into(), s.session.name.clone());
+            cmd = SystemdBwrapDriver.wrap(base, &policy)?;
+        }
         fs::create_dir(dir(id))?;
         let mut rec = Record {
             spec: s,
@@ -201,9 +266,11 @@ impl Node {
             boot: boot(),
         };
         rec.save()?;
-        self.emit(EventBody::Submitted {
-            spec: Box::new(rec.spec.clone()),
-        })?;
+        if !registered {
+            self.emit(EventBody::Submitted {
+                spec: Box::new(rec.spec.clone()),
+            })?;
+        }
         let mut proc = std::process::Command::new(&cmd.argv[0]);
         proc.args(&cmd.argv[1..]).stdin(std::process::Stdio::null());
         super::pipe_output(&mut proc);
@@ -221,7 +288,7 @@ impl Node {
             }
         };
         rec.transition(self, RunEvent::Started, None)?;
-        active.insert(path.clone());
+        self.active.lock().unwrap().insert(path.clone());
         if rec.spec.reset_session {
             let n = self.clone();
             let c = rec.spec.console.clone().unwrap();
@@ -280,7 +347,8 @@ impl Node {
                 } else {
                     false
                 };
-                self.launch(super::resume(&r.spec, r.status, true, alive, *no_wake)?)?;
+                self.launch(super::resume(&r.spec, r.status, true, alive, *no_wake)?)
+                    .await?;
             }
             Action::WakeAgent { wake_id, context } => {
                 ensure!(!r.spec.no_wake && context.run_id == id, "wake disabled");
@@ -680,7 +748,7 @@ pub async fn local(body: Value) -> Result<Value> {
     }
     Ok(value)
 }
-fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
+async fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
     let v: Value = serde_json::from_str(data)?;
     if let Some(id) = v.get("ack") {
         let run_id: RunId = serde_json::from_value(id.clone())?;
@@ -688,10 +756,19 @@ fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
         n.emit(EventBody::Ack { run_id, wake_id })?;
         return Ok(json!({"acked":run_id}));
     }
-    let spec: RunSpec = serde_json::from_value(v)?;
+    let spec: RunSpec = serde_json::from_value(v.get("submission").cloned().unwrap_or(v))?;
     let is_test = spec.is_test;
-    let id = n.launch(spec)?;
-    Ok(json!({"run_id":id,"state":"SUBMITTED","is_test":is_test}))
+    let id = n.launch(spec).await?;
+    let saved = Record::load(id)?.spec;
+    let hostname = env::var("A2_NODE").unwrap_or_else(|_| {
+        fs::read_to_string("/etc/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    });
+    Ok(
+        json!({"hostname":hostname,"run_id":id,"state":"SUBMITTED","is_test":is_test,"session_id":saved.session.id,"session_name":saved.session.name,"run_name":saved.run_name,"memo_title":saved.memo_title}),
+    )
 }
 pub async fn daemon() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -710,6 +787,7 @@ pub async fn daemon() -> Result<()> {
     let _ = fs::remove_file(&sock);
     let listener = UnixListener::bind(sock)?;
     let n = Arc::new(Node {
+        launches: tokio::sync::Mutex::new(()),
         id: super::node_id(&state())?,
         c: config()?,
         lock: Mutex::new(()),
@@ -759,12 +837,37 @@ pub async fn daemon() -> Result<()> {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
             if reader.read_line(&mut line).await.is_ok() {
-                let reply = handle(&n, &line).unwrap_or_else(|e| json!({"error":e.to_string()}));
+                let reply = handle(&n, &line)
+                    .await
+                    .unwrap_or_else(|e| json!({"error":e.to_string()}));
                 let _ = reader
                     .get_mut()
                     .write_all(format!("{reply}\n").as_bytes())
                     .await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn memo_metadata_is_bounded_and_hashes_the_original_bytes() -> Result<()> {
+        let path = env::temp_dir().join(RunId::random().to_string());
+        fs::write(&path, "abc")?;
+        assert_eq!(
+            memo_metadata(&path)?.1,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        fs::write(&path, format!(" \n\t# {}\nsecret", "ą".repeat(300)))?;
+        let (title, hash) = memo_metadata(&path)?;
+        assert_eq!(title, "ą".repeat(256));
+        fs::write(&path, format!(" \n\t# {}\nother", "ą".repeat(300)))?;
+        assert_ne!(hash, memo_metadata(&path)?.1);
+        fs::write(&path, "  \n\t")?;
+        assert!(memo_metadata(&path).is_err());
+        fs::remove_file(path)?;
+        Ok(())
     }
 }

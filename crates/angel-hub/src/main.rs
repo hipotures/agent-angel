@@ -13,6 +13,7 @@ use serde_json::{Value as V, from_str as parse, json, to_string as encode};
 use sqlx::{Row, SqlitePool, query as q, query_scalar as scalar, sqlite::*};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 mod queue;
+mod sessions;
 mod web;
 #[derive(Clone)]
 struct Hub {
@@ -58,9 +59,7 @@ async fn main() -> Result<()> {
         .max_connections(1)
         .connect_with(opts)
         .await?;
-    sqlx::raw_sql(include_str!("schema.sql"))
-        .execute(&db)
-        .await?;
+    sessions::migrate(&db).await?;
     let h = Hub {
         db,
         auto: env::var("A2_AUTO_APPROVE_CIDRS")
@@ -84,6 +83,8 @@ async fn main() -> Result<()> {
         }
     });
     let api = Router::new()
+        .route("/api/v1/submissions", post(sessions::submit))
+        .route("/api/v1/sessions/{id}", get(sessions::show))
         .route(ENROLL, post(enroll))
         .route(WS, get(ws))
         .route(EVENTS, post(event))
@@ -165,18 +166,29 @@ async fn channel(h: Hub, mut ws: WebSocket) -> Result<()> {
     Ok(())
 }
 type Params = std::collections::HashMap<String, String>;
-async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(p): Query<Params>) -> Api {
+async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Query<Params>) -> Api {
+    let mut db = h.db.acquire().await?;
+    if name == "runs" {
+        for (field, kind) in [("id", "runs"), ("node", "nodes"), ("session", "sessions")] {
+            if let Some(key) = p.get_mut(field) {
+                *key = sessions::resolve(&mut db, kind, key).await?;
+            }
+        }
+    }
     let sql = match name.as_str() {
         "nodes" => {
             "SELECT json_object('id',id,'hostname',hostname,'status',status,'capabilities',json(capabilities_json),'last_seen_at',last_seen_at) FROM nodes WHERE (?1 IS NULL OR status=?1)"
         }
         "runs" => RUNS_SQL,
+        "sessions"=>sessions::LIST,
         "wakes" => {
             "SELECT json_object('id',w.id,'run_id',w.run_id,'account_id',w.account_id,
-                'state',w.state,'attempts',w.attempts,'event_type',w.event_type,
+                'session_name',s.name,'run_name',r.name,'hostname',n.hostname,'memo_title',r.memo_title,
+                'created_at',w.created_at,'state',w.state,'attempts',w.attempts,'event_type',w.event_type,
                 'last_error',w.last_error,'next_attempt_at',w.next_attempt_at,
                 'is_test',json(iif(json_extract(r.spec,'$.is_test'),'true','false')))
              FROM wakes w LEFT JOIN runs r ON r.id=w.run_id
+             LEFT JOIN sessions s ON s.id=r.session_id LEFT JOIN nodes n ON n.id=r.compute_node_id
              WHERE ?1 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0)
              ORDER BY w.rowid DESC"
         }
@@ -204,22 +216,32 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(p): Query<Pa
                     .clamp(1, 10000),
             )
     }
-    if matches!(name.as_str(), "runs" | "wakes") {
-        let include_tests = p
-            .get("include_tests")
-            .map(|v| v.parse::<bool>())
-            .transpose()?
-            .unwrap_or(true);
-        query = query.bind(include_tests);
+    if matches!(name.as_str(), "runs" | "wakes" | "sessions") {
+        query = query.bind(sessions::include_tests(&p)?);
     }
-    let rows = query.fetch_all(&h.db).await?;
+    if name == "sessions" {
+        query = query.bind(None::<String>);
+    }
+    let rows = query.fetch_all(&mut *db).await?;
     Ok(Json(V::Array(
         rows.iter()
             .map(|r| parse(r))
             .collect::<serde_json::Result<_>>()?,
     )))
 }
-const RUNS_SQL: &str = "SELECT json_object('run_id',r.id,'is_test',json(iif(json_extract(r.spec,'$.is_test'),'true','false')),'session_id',session_id,'node_id',compute_node_id,'hostname',hostname,'state',state,'account_id',account_id,'exit_code',exit_code,'fail_reason',fail_reason,'started_at',started_at,'finished_at',finished_at,'pause_requested',json(iif(pause_requested,'true','false')),'stop_requested',json(iif(stop_requested,'true','false')),'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1)) FROM runs r JOIN nodes n ON n.id=r.compute_node_id WHERE (?1 IS NULL OR r.id=?1) AND (?2 IS NULL OR n.id=?2 OR hostname=?2) AND (?3 IS NULL OR session_id=?3) AND (?5 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0)) ORDER BY r.rowid DESC LIMIT ?4";
+const RUNS_SQL: &str = "SELECT json_object(
+    'run_id',r.id,'run_name',r.name,'step',r.step,'session_name',s.name,'session_id',r.session_id,
+    'memo_title',r.memo_title,'memo_path',r.memo_path,'memo_sha256',r.memo_sha256,
+    'is_test',json(iif(json_extract(r.spec,'$.is_test'),'true','false')),
+    'node_id',r.compute_node_id,'hostname',n.hostname,'state',r.state,'account_id',r.account_id,
+    'exit_code',r.exit_code,'fail_reason',r.fail_reason,'created_at',r.created_at,
+    'started_at',r.started_at,'finished_at',r.finished_at,
+    'pause_requested',json(iif(r.pause_requested,'true','false')),
+    'stop_requested',json(iif(r.stop_requested,'true','false')),
+    'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1))
+    FROM runs r JOIN nodes n ON n.id=r.compute_node_id JOIN sessions s ON s.id=r.session_id
+    WHERE (?1 IS NULL OR r.id=?1) AND (?2 IS NULL OR n.id=?2) AND (?3 IS NULL OR r.session_id=?3)
+    AND (?5 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0)) ORDER BY r.rowid DESC LIMIT ?4";
 async fn run(h: State<Hub>, Path(id): Path<String>) -> Api {
     let Json(v) = list(
         h,
@@ -240,10 +262,22 @@ async fn control(
 ) -> Api {
     let mut tx = h.db.begin().await?;
     let value = match kind.as_str() {
+        "sessions" if act == "close" => sessions::close(&mut tx, &id).await?,
         "nodes" => {
             let action: NodeAction = decode(act.to_uppercase())?;
             let all = id == "all" && action == NodeAction::Approve;
-            let rows=q("SELECT id,status FROM nodes WHERE (id=?1 OR hostname=?1) AND NOT ?2 OR (?2 AND status='PENDING')").bind(id).bind(all).fetch_all(&mut *tx).await?;
+            let id = if all {
+                id
+            } else {
+                sessions::resolve(&mut tx, "nodes", &id).await?
+            };
+            let rows = q(
+                "SELECT id,status FROM nodes WHERE id=?1 AND NOT ?2 OR (?2 AND status='PENDING')",
+            )
+            .bind(id)
+            .bind(all)
+            .fetch_all(&mut *tx)
+            .await?;
             if !all && rows.len() != 1 {
                 return Err(anyhow::anyhow!("unknown or ambiguous node").into());
             }
@@ -258,6 +292,13 @@ async fn control(
             json!({"changed":rows.len()})
         }
         "runs" => {
+            let id = sessions::resolve(&mut tx, "runs", &id).await?;
+            if act == "continue" {
+                let active:bool=scalar("SELECT s.status='ACTIVE' FROM sessions s JOIN runs r ON s.id=r.session_id WHERE r.id=?").bind(&id).fetch_one(&mut *tx).await?;
+                if !active {
+                    return Err(anyhow::anyhow!("session is closed").into());
+                }
+            }
             let node:String=scalar("SELECT compute_node_id FROM runs JOIN nodes ON nodes.id=runs.compute_node_id WHERE runs.id=? AND status='APPROVED' AND CASE WHEN ?='continue' THEN state IN ('STOPPED','HUNG','FAILED') ELSE state IN ('SUBMITTED','RUNNING','PAUSED') END").bind(&id).bind(&act).fetch_one(&mut *tx).await?;
             let action = match act.as_str() {
                 "pause" => Action::Pause {
@@ -292,9 +333,15 @@ async fn drain(State(h): State<Hub>, Json(req): Json<DrainRequest>) -> Api {
     Ok(Json(json!({"id":id})))
 }
 async fn undrain(State(h): State<Hub>, Path(id): Path<String>) -> Api {
+    let mut db = h.db.acquire().await?;
+    let id = if id == "all" {
+        id
+    } else {
+        sessions::resolve(&mut db, "drains", &id).await?
+    };
     let result = q("DELETE FROM drains WHERE id=?1 OR ?1='all'")
         .bind(id)
-        .execute(&h.db)
+        .execute(&mut *db)
         .await?;
     Ok(Json(json!({"removed":result.rows_affected()})))
 }

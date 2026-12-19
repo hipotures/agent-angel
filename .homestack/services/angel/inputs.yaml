@@ -20,3 +20,12 @@ inputs:
     target:
       type: environment
       variable: A2_AUTO_APPROVE_CIDRS
+  - id: dashboard_url
+    label: External session dashboard
+    description: Optional HTTP or HTTPS URL template containing {session}.
+    type: string
+    required: false
+    max_length: 2048
+    target:
+      type: environment
+      variable: A2_DASHBOARD_URL

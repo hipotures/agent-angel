@@ -18,6 +18,47 @@ Dashboard służy wyłącznie do podglądu.
 Wykres z 24 godzin i liczniki zadań obejmują maksymalnie 1000 ostatnich zadań.
 W razie błędu panel zachowuje ostatni odczyt i oznacza dane jako nieaktualne.
 
+## Sesje i kroki
+
+```sh
+a2 submit --session f3-search --name baseline --session-dir trial --memo memo.md --profile cpu-strict --no-wake -- ./runner
+a2 session list
+a2 session show f3-search
+a2 status baseline
+a2 history --session f3-search
+# Po zakończeniu całego badania
+a2 session close f3-search
+```
+
+Nazwa sesji jest unikalna i rozróżnia wielkość liter. Dopuszczalne jest od 1 do 80
+znaków ASCII z zestawu liter, cyfr, `-` oraz `_`. Pierwszy krok tworzy sesję
+na danym węźle. Kolejne mogą używać innych katalogów na tym samym węźle.
+W sesji może działać jeden krok jednocześnie. Zamknięcie wymaga zakończenia
+aktywnego kroku i blokuje kolejne uruchomienia. Zgłoszenie z `--session`
+wymaga dostępnego Huba. Bez tej opcji obowiązuje dotychczasowe powiązanie
+katalogu przez `.a2/session_id`. Bez `--name` Hub nadaje numer, np. `#2`.
+
+Polecenia przyjmują nazwę lub unikalny początek UUID. W razie konfliktu wybierz
+dłuższy prefiks. Dla nazw zaczynających się od # używaj cudzysłowów w powłoce.
+W CLI czas jest w UTC. Opcja `--json` zachowuje pełne ID i znaczniki Unix.
+
+Pierwsza linia memo.md ma zawierać jednozdaniowy cel kroku do 256 znaków.
+Daemon pomija puste linie, usuwa początkowe `# ` i skraca tytuł do 256 znaków.
+Hub zapisuje tytuł, ścieżkę i SHA-256 pliku. Treść pozostaje na węźle.
+Migracja zachowuje historyczne ID i numeruje kroki w kolejności utworzenia.
+Nazwy starszych sesji są normalizowane, powtórzenia dostają przyrostek
+`-2`, `-3` itd. Brakujących tytułów i skrótów nie da się odtworzyć z bazy.
+Przed aktualizacją wykonaj kopię SQLite. Aktualizuj najpierw Hub, następnie
+angeld i CLI razem, gdy węzeł nie wykonuje obliczeń.
+
+Runner dostaje `A2_SESSION` z nazwą sesji oraz `A2_RUN_ID`. Producent telemetrii
+może użyć tej nazwy jako `session.id` w Machina Visualis. Sam nadaje
+`experiment_id` zgodnie z protokołem telemetrii. Powiązanie nie wymaga
+wspólnej bazy, bibliotek ani wywołań między serwisami.
+Opcjonalne `A2_DASHBOARD_URL`, np. `https://charts.example/s/{session}`,
+dodaje na osi czasu odnośnik do zewnętrznej strony. Strona docelowa musi
+obsługiwać wybrany format adresu. Hub nie pobiera wykresów.
+
 ## Zadania testowe
 
 Po aktualizacji Huba, CLI i usługi angeld można oznaczyć zadanie flagą `--test`.
@@ -172,7 +213,11 @@ wymaga Pangolin i zablokowania bezpośredniego dostępu do portu Huba.
 | POST /api/v1/nodes/enroll | Enrollment | EnrollmentReply |
 | POST /api/v1/events | Event | EventReceipt |
 | GET /api/v1/ws | NodeFrame po upgrade | HubFrame |
-| GET /api/v1/runs/{id} | UUID | RunStatus |
+| POST /api/v1/submissions | Event z Submitted | ID sesji i nazwy sesji oraz kroku |
+| GET /api/v1/sessions | opcjonalne include_tests | Lista sesji |
+| GET /api/v1/sessions/{name} | nazwa lub ID | Sesja, kroki, alarmy i wybudzenia |
+| POST /api/v1/sessions/{name}/close | `{}` | Zamknięta sesja |
+| GET /api/v1/runs/{id} | nazwa lub ID | RunStatus i metadane memo |
 
 Węzeł zachowuje UUID w `~/.local/state/agent-angel/node_id`. Po połączeniu
 wysyła `HELLO` i odbiera `STATUS`. Tylko zatwierdzony węzeł otrzymuje polecenia.

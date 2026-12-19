@@ -1,4 +1,6 @@
+mod human;
 mod setup;
+use human::human;
 mod shim;
 use angel_core::{protocol::*, *};
 use angel_drivers::Terminal;
@@ -23,7 +25,7 @@ struct Cli {
 }
 #[derive(Args)]
 struct Scope {
-    #[arg(long,conflicts_with_all=["account","global"])]
+    #[arg(long,value_name="ID|HOSTNAME",conflicts_with_all=["account","global"])]
     node: Option<String>,
     #[arg(long, conflicts_with = "global")]
     account: Option<String>,
@@ -45,6 +47,12 @@ enum Cmd {
     },
     /// Submit a local job. Arguments after -- are passed without a shell.
     Submit {
+        /// Stable research session slug (ASCII letters, digits, hyphens and underscores).
+        #[arg(long)]
+        session: Option<String>,
+        /// Run name. Defaults to the next numbered step.
+        #[arg(long)]
+        name: Option<String>,
         /// Mark this run as a test, hidden by default in the dashboard.
         #[arg(long = "test")]
         is_test: bool,
@@ -112,6 +120,11 @@ enum Cmd {
     Undrain {
         id: Option<String>,
     },
+    #[command(name = "session")]
+    Sessions {
+        #[command(subcommand)]
+        action: SessionAction,
+    },
     Node {
         #[command(subcommand)]
         action: Nodes,
@@ -121,6 +134,12 @@ enum Cmd {
     Commands,
 }
 #[derive(Subcommand)]
+enum SessionAction {
+    List,
+    Show { name: String },
+    Close { name: String },
+}
+#[derive(Subcommand)]
 enum Nodes {
     List {
         #[arg(long)]
@@ -128,17 +147,21 @@ enum Nodes {
     },
     Approve {
         #[arg(conflicts_with = "all", required_unless_present = "all")]
+        #[arg(value_name = "ID|HOSTNAME")]
         id: Option<String>,
         #[arg(long)]
         all: bool,
     },
     Disable {
+        #[arg(value_name = "ID|HOSTNAME")]
         id: String,
     },
     Enable {
+        #[arg(value_name = "ID|HOSTNAME")]
         id: String,
     },
     Revoke {
+        #[arg(value_name = "ID|HOSTNAME")]
         id: String,
     },
 }
@@ -150,6 +173,11 @@ fn confirm(yes: bool) -> Result<()> {
         ensure!(matches!(s.trim(), "y" | "yes"), "cancelled")
     }
     Ok(())
+}
+fn segment(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
 }
 async fn execute(cli: Cli) -> Result<Value> {
     use Cmd::*;
@@ -171,8 +199,29 @@ async fn execute(cli: Cli) -> Result<Value> {
     let req = match cli.cmd {
         Daemon | Install { .. } => unreachable!(),
         Doctor { verify_sandbox } => return setup::doctor(&c, verify_sandbox).await,
-        Ack { id } => return local(json!({"ack":id})).await,
+        Sessions { action } => match action {
+            SessionAction::List => get("sessions"),
+            SessionAction::Show { name } => get(&format!("sessions/{}", segment(&name))),
+            SessionAction::Close { name } => post(&format!("sessions/{}/close", segment(&name))),
+        },
+        Ack { id } => {
+            let key = if uuid::Uuid::try_parse(&id).is_ok() {
+                id
+            } else {
+                let response = get(&format!("runs/{}", segment(&id))).send().await?;
+                if !response.status().is_success() {
+                    bail!("{}", response.text().await?)
+                }
+                response.json::<Value>().await?["run_id"]
+                    .as_str()
+                    .context("missing run ID")?
+                    .to_owned()
+            };
+            return local(json!({"ack":key})).await;
+        }
         Submit {
+            session,
+            name,
             is_test,
             memo,
             session_dir,
@@ -203,16 +252,26 @@ async fn execute(cli: Cli) -> Result<Value> {
                 ensure!(!target.account_id.is_empty(), "set --account or A2_ACCOUNT");
                 Some(target)
             };
+            let named_session = session.is_some();
             let spec = RunSpec {
+                named_session,
+                run_name: name,
+                memo_title: String::new(),
+                memo_sha256: String::new(),
                 is_test,
                 id: RunId::random(),
                 session: Session {
-                    id: SessionId::random(),
-                    name: path
-                        .file_name()
-                        .context("session directory")?
-                        .to_string_lossy()
-                        .into_owned(),
+                    id: if named_session {
+                        SessionId(uuid::Uuid::nil())
+                    } else {
+                        SessionId::random()
+                    },
+                    name: session.unwrap_or_else(|| {
+                        path.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    }),
                     compute_node_id: node,
                     session_dir: path,
                 },
@@ -226,9 +285,11 @@ async fn execute(cli: Cli) -> Result<Value> {
                 no_wake,
                 continued_from: None,
             };
-            return local(json!(spec)).await;
+            spec.validate()?;
+            // An old daemon must not silently ignore the new session/name fields.
+            return local(json!({"submission":spec})).await;
         }
-        Status { id: Some(id), .. } => get(&format!("runs/{id}")),
+        Status { id: Some(id), .. } => get(&format!("runs/{}", segment(&id))),
         Status { node, all, .. } => get("runs").query(&[(
             "node",
             node.or_else(|| {
@@ -250,16 +311,18 @@ async fn execute(cli: Cli) -> Result<Value> {
             ("session", session),
             ("limit", Some(limit.to_string())),
         ]),
-        Pause { id, reason } => post(&format!("runs/{id}/pause")).json(&json!({"reason":reason})),
-        Unpause { id } => post(&format!("runs/{id}/unpause")),
+        Pause { id, reason } => {
+            post(&format!("runs/{}/pause", segment(&id))).json(&json!({"reason":reason}))
+        }
+        Unpause { id } => post(&format!("runs/{}/unpause", segment(&id))),
         Stop { id, force } => {
             if force {
                 confirm(cli.yes)?
             }
-            post(&format!("runs/{id}/stop")).json(&json!({"force":force}))
+            post(&format!("runs/{}/stop", segment(&id))).json(&json!({"force":force}))
         }
         Continue { id, no_wake } => {
-            post(&format!("runs/{id}/continue")).json(&json!({"no_wake":no_wake}))
+            post(&format!("runs/{}/continue", segment(&id))).json(&json!({"no_wake":no_wake}))
         }
         Wakes => get("wakes"),
         Commands => get("commands"),
@@ -271,13 +334,20 @@ async fn execute(cli: Cli) -> Result<Value> {
                 if all {
                     confirm(cli.yes)?
                 }
-                post(&format!("nodes/{}/approve", id.unwrap_or("all".into())))
+                ensure!(
+                    id.as_deref() != Some("all"),
+                    "use --all to approve every pending node"
+                );
+                post(&format!(
+                    "nodes/{}/approve",
+                    segment(&id.unwrap_or("all".into()))
+                ))
             }
-            Nodes::Disable { id } => post(&format!("nodes/{id}/disable")),
-            Nodes::Enable { id } => post(&format!("nodes/{id}/enable")),
+            Nodes::Disable { id } => post(&format!("nodes/{}/disable", segment(&id))),
+            Nodes::Enable { id } => post(&format!("nodes/{}/enable", segment(&id))),
             Nodes::Revoke { id } => {
                 confirm(cli.yes)?;
-                post(&format!("nodes/{id}/revoke"))
+                post(&format!("nodes/{}/revoke", segment(&id)))
             }
         },
         Drain { scope, reason } => {
@@ -285,7 +355,12 @@ async fn execute(cli: Cli) -> Result<Value> {
                 let rows = get("nodes").send().await?.json::<Vec<Value>>().await?;
                 let matches: Vec<_> = rows
                     .iter()
-                    .filter(|v| v["id"] == name || v["hostname"] == name)
+                    .filter(|v| {
+                        v["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with(&name.to_ascii_lowercase()))
+                            || v["hostname"] == name
+                    })
                     .collect();
                 ensure!(matches.len() == 1, "missing or ambiguous node");
                 DrainScope::Node(serde_json::from_value(matches[0]["id"].clone())?)
@@ -296,78 +371,16 @@ async fn execute(cli: Cli) -> Result<Value> {
             };
             post("drains").json(&DrainRequest { scope, reason })
         }
-        Undrain { id } => client.delete(format!("{base}/drains/{}", id.unwrap_or("all".into()))),
+        Undrain { id } => client.delete(format!(
+            "{base}/drains/{}",
+            segment(&id.unwrap_or("all".into()))
+        )),
     };
     let response = req.send().await?;
     if !response.status().is_success() {
         bail!("{} {}", response.status(), response.text().await?)
     }
     Ok(response.json().await?)
-}
-fn human(value: &Value) {
-    fn cell(v: &Value) -> String {
-        match v {
-            Value::Null => "-".into(),
-            Value::String(s) => s.escape_debug().to_string(),
-            _ => v.to_string(),
-        }
-    }
-    match value {
-        Value::Array(rows) if rows.is_empty() => println!("No entries"),
-        Value::Array(rows) if rows[0].is_object() => {
-            let columns = rows[0]
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>();
-            let mut lines = vec![
-                columns
-                    .iter()
-                    .map(|k| k.to_ascii_uppercase())
-                    .collect::<Vec<_>>(),
-            ];
-            lines.extend(
-                rows.iter()
-                    .map(|row| columns.iter().map(|k| cell(&row[k])).collect()),
-            );
-            let widths = (0..columns.len())
-                .map(|i| {
-                    lines
-                        .iter()
-                        .map(|l| l[i].chars().count())
-                        .max()
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>();
-            for line in lines {
-                println!(
-                    "{}",
-                    line.iter()
-                        .zip(&widths)
-                        .map(|(s, w)| format!("{s:w$}"))
-                        .collect::<Vec<_>>()
-                        .join("  ")
-                        .trim_end()
-                );
-            }
-        }
-        Value::Object(map) => {
-            for (k, v) in map {
-                if k == "sandbox" {
-                    if let Some(profiles) = v.as_object() {
-                        for (name, tests) in profiles {
-                            println!("{name}");
-                            human(tests);
-                        }
-                    }
-                } else {
-                    println!("{k:18} {}", cell(v))
-                }
-            }
-        }
-        _ => println!("{}", cell(value)),
-    }
 }
 fn main() -> std::process::ExitCode {
     let mut args = env::args().collect::<Vec<_>>();

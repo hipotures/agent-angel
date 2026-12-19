@@ -95,8 +95,11 @@ dependencies = [
  "reqwest 0.12.28",
  "seccompiler",
  "serde_json",
+ "time",
  "tokio",
  "toml",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -156,6 +159,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-tungstenite 0.28.0",
  "toml",

@@ -25,6 +25,7 @@ pub fn resume(
     }
     let mut next = previous.clone();
     next.id = RunId::random();
+    next.run_name = None;
     next.continued_from = Some(previous.id);
     next.no_wake = no_wake;
     next.reset_session = false;
@@ -36,6 +37,7 @@ pub fn resume(
 pub fn command(run: &RunSpec) -> Result<CommandSpec> {
     run.validate()?;
     let mut env = Environment::from([("A2_RUN_ID".into(), run.id.to_string())]);
+    env.insert("A2_SESSION".into(), run.session.name.clone());
     let cwd = run.session.session_dir.clone();
     let argv = if run.continued_from.is_some() {
         env.insert("A2_CONTINUE".into(), "1".into());
