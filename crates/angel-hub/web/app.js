@@ -246,8 +246,8 @@ async function approve() {
     if (view==='nodes' && selected===node.id) setText($('#message'),'Could not confirm approval. Check the node status.');
   } finally { approvalPending=false; }
 }
-function detailsButton(id) {
-  const button = element('button','Details','tm-btn tm-btn--sm tm-btn--ghost');
+function detailsButton(id,label='Details',cls='tm-btn tm-btn--sm tm-btn--ghost') {
+  const button = element('button',label,cls);
   button.onclick = () => {
     selected = id;
     setText($('#message'),'');
@@ -428,13 +428,17 @@ function drawTimeline() {
       const heading=element('div','','tm-panel__head');
       const label=stepName(run);
       const step='#'+run.step;
-      heading.append(element('h2',[step,label===step?null:label,short(run.run_id),run.is_test?'TEST':null].filter(Boolean).join(' · '),'tm-panel__title'),
-        element('span',run.state,'state '+tone(run.state)));
+      const title=element('h2','','tm-panel__title');
+      const name=[step,label===step?null:label,short(run.run_id),run.is_test?'TEST':null].filter(Boolean).join(' · ');
+      const button=detailsButton(run.run_id,name,'step-select');
+      button.setAttribute('aria-controls','detail');
+      title.append(button);
+      heading.append(title,element('span',run.state,'state '+tone(run.state)));
       const body=element('div','','tm-panel__body');
-      body.append(element('div',[date(run.started_at || run.created_at),run.finished_at && '→ '+date(run.finished_at)].filter(Boolean).join(' '),'stamp'),
-        element('p',run.memo_title || 'No memo title','memo'));
+      const summary=element('div','','step-summary');
+      summary.append(element('p',run.memo_title || 'No memo title','memo'),element('span','','event-count'));
+      body.append(element('div',[date(run.started_at || run.created_at),run.finished_at && '→ '+date(run.finished_at)].filter(Boolean).join(' '),'stamp'),summary);
       if (run.fail_reason) body.append(element('p',run.fail_reason,'bad'));
-      body.append(detailsButton(run.run_id),element('span','','event-count'));
       item.append(heading,body);
       stepContent.set(item,signature);
       if (old) old.replaceWith(item);
@@ -447,7 +451,10 @@ function drawTimeline() {
   selected=current?.run_id;
   for (const item of list.children) {
     const active=String(item.dataset.id===selected);
-    if (item.getAttribute('aria-current')!==active) item.setAttribute('aria-current',active);
+    if (item.getAttribute('aria-current')!==active) {
+      item.setAttribute('aria-current',active);
+      item.querySelector('button').setAttribute('aria-pressed',active);
+    }
   }
   showDetails(current);
   showEvents(grouped.get(selected) ?? []);

@@ -99,8 +99,15 @@ summary {font-weight:600;margin-bottom:8px}
 }
 #steps li::before {content:'';position:absolute;left:-32px;top:12px;width:12px;height:12px;border-radius:50%;background:var(--tm-accent);border:2px solid var(--tm-canvas)}
 #steps .tm-panel__head {flex-wrap:wrap}
-#steps .memo {margin:8px 0}
-#steps .event-count {margin-left:8px;font-size:12px}
+#steps .step-select {background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+#steps .step-select::after {content:"";position:absolute;inset:0}
+#steps .step-select:focus-visible {outline:none}
+#steps .step-select:focus-visible::after {outline:2px solid var(--tm-accent);outline-offset:3px}
+#steps li:hover {border-color:var(--tm-accent)}
+#steps .step-summary {display:flex;align-items:center;margin-top:8px;gap:8px}
+#steps .memo {margin:0;flex:1;min-width:0}
+#steps .event-count {font-size:12px;white-space:nowrap}
+#steps .event-count:empty {display:none}
 #step-events {margin-bottom:14px}
 #step-events p {margin:0 0 6px}
 .stamp,#session-meta {color:var(--tm-text-3);font:12px var(--tm-font-mono)}
