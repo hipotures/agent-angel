@@ -306,8 +306,11 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
 ### Configuration
 
 - HomeStack sets `A2_QUOTA_URL` from **Account limits URL** (`quota_url`).
-  The manifest default is `http://agent-accounts.homestack.app:8080/api/v1/profiles/{id}/limits`.
-  The Hub must be able to resolve this host. Saved application settings take
+  The manifest default is `http://limits.homestack.app:8080/api/v1/profiles/{id}/limits`.
+  Use the local address from the Hub. The external dashboard is at
+  `https://limits.hs.armum.eu/`. Set `A2_ACCOUNT` to the top-level `id` of the
+  matching profile from `GET /api/v1/profiles`. The provider account ID is a
+  separate identifier and can cause a 404. Saved application settings take
   precedence on update. For an existing installation, correct any outdated
   URL in HomeStack and keep the literal `{id}` placeholder. The Hub reads
   `snapshot.limits` for the 300-minute and 10,080-minute windows. Set

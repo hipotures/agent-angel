@@ -5,7 +5,7 @@ inputs:
     label: Account limits URL
     description: Absolute HTTP or HTTPS URL with a literal {id} for the account profile.
     type: url
-    default: "http://agent-accounts.homestack.app:8080/api/v1/profiles/{id}/limits"
+    default: "http://limits.homestack.app:8080/api/v1/profiles/{id}/limits"
     required: true
     allowed_schemes: [http, https]
     regex: '^https?://[^/?#\s{}]+/[^#\s{}]*\{id\}[^#\s{}]*$'
