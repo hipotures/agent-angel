@@ -58,6 +58,7 @@ impl NodeState {
     }
 }
 states!(RunState {
+    Queued,
     Submitted,
     Running,
     Paused,
@@ -95,12 +96,12 @@ impl RunState {
     pub fn apply(self, event: RunEvent) -> Result<Self> {
         use RunState::*;
         match (self, event) {
-            (Submitted, RunEvent::Started) => Ok(Running),
+            (Queued | Submitted, RunEvent::Started) => Ok(Running),
             (Running, RunEvent::PausedMarkerCreated) => Ok(Paused),
             (Paused, RunEvent::PausedMarkerRemoved) => Ok(Running),
             (Running | Paused, RunEvent::Completed) => Ok(Done),
-            (Submitted | Running | Paused, RunEvent::Failed { .. }) => Ok(Failed),
-            (Running | Paused, RunEvent::Stopped) => Ok(Stopped),
+            (Queued | Submitted | Running | Paused, RunEvent::Failed { .. }) => Ok(Failed),
+            (Queued | Running | Paused, RunEvent::Stopped) => Ok(Stopped),
             (Running | Paused, RunEvent::HungTerminated) => Ok(Hung),
             _ => Err(Error::Transition("run")),
         }
@@ -176,6 +177,8 @@ pub struct Session {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSpec {
     #[serde(default)]
+    pub queue: Option<String>,
+    #[serde(default)]
     pub named_session: bool,
     #[serde(default)]
     pub run_name: Option<String>,
@@ -207,6 +210,13 @@ pub fn valid_session_name(name: &str) -> bool {
 
 impl RunSpec {
     pub fn validate(&self) -> Result<()> {
+        if self
+            .queue
+            .as_deref()
+            .is_some_and(|q| !valid_session_name(q))
+        {
+            return Err(Error::Invalid("invalid queue name"));
+        }
         if self.named_session && !valid_session_name(&self.session.name) {
             return Err(Error::Invalid(
                 "session name must contain 1-80 ASCII letters, digits, - or _",

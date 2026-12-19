@@ -80,6 +80,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<()> {
             .execute(&mut *tx)
             .await?;
     }
+    q("CREATE INDEX IF NOT EXISTS commands_by_run ON commands(run_id)")
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -152,7 +155,20 @@ pub async fn insert(db: &mut SqliteConnection, s: &RunSpec) -> Result<()> {
             .await?;
     }
     let sid = session.id.to_string();
-    ensure!(!scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=? AND state IN ('SUBMITTED','RUNNING','PAUSED'))").bind(&sid).fetch_one(&mut *db).await?,"session already has an active run");
+    // Multiple outstanding steps are safe only under the same node FIFO.
+    let conflict: bool = scalar(
+        "SELECT EXISTS(SELECT 1 FROM runs WHERE session_id=?1
+         AND state IN ('QUEUED','SUBMITTED','RUNNING','PAUSED')
+         AND (?2 IS NULL OR json_extract(spec,'$.queue') IS NOT ?2))",
+    )
+    .bind(&sid)
+    .bind(&s.queue)
+    .fetch_one(&mut *db)
+    .await?;
+    ensure!(
+        !conflict,
+        "session already has an active run; use its queue or wait"
+    );
     let step: i64 = scalar("SELECT coalesce(max(step),0)+1 FROM runs WHERE session_id=?")
         .bind(&sid)
         .fetch_one(&mut *db)
@@ -165,8 +181,8 @@ pub async fn insert(db: &mut SqliteConnection, s: &RunSpec) -> Result<()> {
         .bind(&sid)
         .execute(&mut *db)
         .await?;
-    q("INSERT INTO runs(id,session_id,compute_node_id,agent_node_id,state,spec,account_id,name,step,memo_path,memo_title,memo_sha256) VALUES(?,?,?,?,'SUBMITTED',?,?,?,?,?,?,?)")
-        .bind(s.id.to_string()).bind(sid).bind(&node).bind(&node).bind(encode(&run)?)
+    q("INSERT INTO runs(id,session_id,compute_node_id,agent_node_id,state,spec,account_id,name,step,memo_path,memo_title,memo_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(s.id.to_string()).bind(sid).bind(&node).bind(&node).bind(if run.queue.is_some() {"QUEUED"} else {"SUBMITTED"}).bind(encode(&run)?)
         .bind(s.console.as_ref().map(|c|&c.account_id)).bind(name).bind(step)
         .bind(s.memo_path.to_string_lossy().as_ref()).bind(&s.memo_title).bind(&s.memo_sha256).execute(db).await?;
     Ok(())
@@ -191,7 +207,7 @@ pub async fn submit(State(h): State<Hub>, Json(event): Json<Event>) -> Api {
 pub async fn close(db: &mut SqliteConnection, key: &str) -> Result<V> {
     let id = resolve(db, "sessions", key).await?;
     let name:Option<String>=scalar("UPDATE sessions SET status='CLOSED',closed_at=unixepoch(),updated_at=unixepoch()
-        WHERE id=? AND status='ACTIVE' AND NOT EXISTS(SELECT 1 FROM runs WHERE session_id=sessions.id AND state IN ('RUNNING','SUBMITTED','PAUSED')) RETURNING name")
+        WHERE id=? AND status='ACTIVE' AND NOT EXISTS(SELECT 1 FROM runs WHERE session_id=sessions.id AND state IN ('QUEUED','RUNNING','SUBMITTED','PAUSED')) RETURNING name")
         .bind(&id).fetch_optional(db).await?;
     Ok(
         json!({"id":id,"name":name.context("session already closed or has an active run")?,"status":"CLOSED"}),
@@ -199,10 +215,18 @@ pub async fn close(db: &mut SqliteConnection, key: &str) -> Result<V> {
 }
 
 pub const LIST:&str="WITH visible AS (
-    SELECT r.id,r.memo_title,r.session_id,row_number() OVER(PARTITION BY session_id ORDER BY step DESC) AS position
+    SELECT r.id,r.name,r.state,r.memo_title,r.session_id,json_extract(r.spec,'$.queue') AS queue,
+    row_number() OVER(PARTITION BY session_id ORDER BY
+      CASE WHEN state IN ('RUNNING','PAUSED','SUBMITTED') THEN 0 WHEN state='QUEUED' THEN 1 ELSE 2 END,
+      CASE WHEN state='QUEUED' THEN step ELSE -step END) AS position
     FROM runs r WHERE (?2 IS NULL OR r.session_id=?2) AND (?1 OR NOT coalesce(json_extract(r.spec,'$.is_test'),0))
 )
 SELECT json_object('id',s.id,'name',s.name,'node_id',s.node_id,'hostname',n.hostname,'status',s.status,
+    'activity',CASE WHEN s.status='CLOSED' THEN 'CLOSED' ELSE
+      coalesce(max(CASE WHEN position=1 THEN CASE state WHEN 'DONE' THEN 'IDLE' ELSE state END END),'IDLE') END,
+    'queue',max(CASE WHEN position=1 THEN v.queue END),
+    'display_name',CASE WHEN s.name GLOB 'session-*' AND length(s.name)=40 AND substr(s.name,9) NOT GLOB '*[^0-9a-fA-F]*' THEN
+      coalesce(max(CASE WHEN position=1 AND v.name NOT LIKE '#%' THEN v.name END),'Session') || ' · ' || substr(s.name,9,8) ELSE s.name END,
     'created_at',s.created_at,'closed_at',s.closed_at,'run_count',count(v.id),
     'memo_title',max(CASE WHEN position=1 THEN v.memo_title END))
 FROM sessions s JOIN nodes n ON s.node_id=n.id LEFT JOIN visible v ON v.session_id=s.id

@@ -93,6 +93,8 @@ struct Record {
     status: RunState,
     boot: String,
     start: i64,
+    #[serde(default)]
+    order: u64,
 }
 impl Record {
     fn save(&self) -> Result<()> {
@@ -132,12 +134,21 @@ fn memo_metadata(path: &Path) -> Result<(String, String)> {
     Ok((title, format!("{:x}", Sha256::digest(text.as_bytes()))))
 }
 
+type Pending = BTreeMap<u64, Record>;
+type Active = BTreeMap<PathBuf, Option<String>>;
+fn next_ready(pending: &Pending, active: &Active) -> Option<u64> {
+    pending
+        .iter()
+        .find(|(_, r)| !active.values().any(|q| q == &r.spec.queue))
+        .map(|(k, _)| *k)
+}
 struct Node {
-    launches: tokio::sync::Mutex<()>,
+    launches: tokio::sync::Mutex<Pending>,
+    ready: tokio::sync::Notify,
     id: NodeId,
     c: Config,
     lock: Mutex<()>,
-    active: Mutex<HashSet<PathBuf>>,
+    active: Mutex<Active>,
     console: tokio::sync::Mutex<()>,
 }
 impl Node {
@@ -158,7 +169,7 @@ impl Node {
         Ok(())
     }
     async fn launch(self: &Arc<Self>, mut s: RunSpec) -> Result<RunId> {
-        let _launch = self.launches.lock().await;
+        let mut pending = self.launches.lock().await;
         s.validate()?;
         ensure!(
             fs::read_to_string(state().join("approval")).is_ok_and(|v| v == self.c.hub_url),
@@ -180,7 +191,8 @@ impl Node {
             .context("unknown profile")?
             .clone();
         ensure!(
-            !self.active.lock().unwrap().contains(&path),
+            !self.active.lock().unwrap().contains_key(&path)
+                && !pending.values().any(|r| r.path() == path),
             "already running"
         );
         let a = control_dir(&path)?;
@@ -209,14 +221,8 @@ impl Node {
             write_marker(&path, "session_id", &serde_json::to_string(&s.session.id)?)?
         }
         let id = s.id;
-        let mut base = super::command(&s)?;
-        if let Some(ProgressChannel::File { relative_path }) = &policy.progress {
-            base.env.insert(
-                "A2_HEARTBEAT".into(),
-                path.join(relative_path).display().to_string(),
-            );
-        }
-        let mut cmd = SystemdBwrapDriver.wrap(base.clone(), &policy)?;
+        let mut cmd = Self::prepare(&s, &policy)?;
+        let original_name = s.session.name.clone();
         // The Hub serializes named submissions against close and assigns the next step.
         // Never start a named run on a stale or unknown session.
         let event = Event {
@@ -228,8 +234,13 @@ impl Node {
             },
         };
         let url = format!(
-            "{}/api/v1/submissions",
-            self.c.hub_url.trim_end_matches('/')
+            "{}/api/v1/{}",
+            self.c.hub_url.trim_end_matches('/'),
+            if s.queue.is_some() {
+                "queued-submissions"
+            } else {
+                "submissions"
+            }
         );
         let client = reqwest::Client::new();
         let post_submission = || {
@@ -252,19 +263,27 @@ impl Node {
                 s.run_name = serde_json::from_value(data["run_name"].clone())?;
                 true
             }
-            Ok(response) if !s.named_session && response.status().as_u16() == 404 => false,
-            Err(e) if !s.named_session && e.is_connect() => false,
+            Ok(response)
+                if s.queue.is_none() && !s.named_session && response.status().as_u16() == 404 =>
+            {
+                false
+            }
+            Err(e) if s.queue.is_none() && !s.named_session && e.is_connect() => false,
             Ok(response) => bail!("submission refused: {}", response.text().await?),
             Err(e) => return Err(e.into()),
         };
-        if base.env["A2_SESSION"] != s.session.name {
-            base.env.insert("A2_SESSION".into(), s.session.name.clone());
-            cmd = SystemdBwrapDriver.wrap(base, &policy)?;
+        if original_name != s.session.name {
+            cmd = Self::prepare(&s, &policy)?;
         }
         fs::create_dir(dir(id))?;
-        let mut rec = Record {
+        let rec = Record {
+            order: pending.keys().next_back().copied().unwrap_or(0) + 1,
+            status: if s.queue.is_some() {
+                RunState::Queued
+            } else {
+                RunState::Submitted
+            },
             spec: s,
-            status: RunState::Submitted,
             start: now(),
             boot: boot(),
         };
@@ -274,9 +293,60 @@ impl Node {
                 spec: Box::new(rec.spec.clone()),
             })?;
         }
+        let reset = rec.spec.console.clone().filter(|_| rec.spec.reset_session);
+        if rec.spec.queue.is_some()
+            && (pending.values().any(|r| r.spec.queue == rec.spec.queue)
+                || self
+                    .active
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|q| q == &rec.spec.queue))
+        {
+            pending.insert(rec.order, rec);
+            self.ready.notify_one();
+        } else {
+            self.start(rec, policy, cmd)?;
+        }
+        // Reset the submitting turn once, never a later turn at dispatch time.
+        if let Some(c) = reset {
+            let n = self.clone();
+            tokio::spawn(async move {
+                let _g = n.console.lock().await;
+                if let Err(e) = send(&c, Agent(c.agent).reset_command()).await {
+                    eprintln!("reset {id}: {e}")
+                }
+            });
+        }
+        Ok(id)
+    }
+    fn prepare(s: &RunSpec, policy: &SandboxPolicy) -> Result<CommandSpec> {
+        let path = &s.session.session_dir;
+        let mut base = super::command(s)?;
+        if let Some(ProgressChannel::File { relative_path }) = &policy.progress {
+            base.env.insert(
+                "A2_HEARTBEAT".into(),
+                path.join(relative_path).display().to_string(),
+            );
+        }
+        Ok(SystemdBwrapDriver.wrap(base, policy)?)
+    }
+    fn start(
+        self: &Arc<Self>,
+        mut rec: Record,
+        policy: SandboxPolicy,
+        cmd: CommandSpec,
+    ) -> Result<()> {
+        let path = rec.path().to_owned();
+        let id = rec.spec.id;
         let mut proc = std::process::Command::new(&cmd.argv[0]);
         proc.args(&cmd.argv[1..]).stdin(std::process::Stdio::null());
         super::pipe_output(&mut proc);
+        // A restart after spawning must not dispatch the same job twice.
+        rec.boot = boot();
+        rec.status = RunState::Submitted;
+        rec.start = now();
+        rec.save()?;
         let child = match proc.spawn() {
             Ok(p) => p,
             Err(e) => {
@@ -290,20 +360,65 @@ impl Node {
                 return Err(e.into());
             }
         };
-        rec.transition(self, RunEvent::Started, None)?;
-        self.active.lock().unwrap().insert(path.clone());
-        if rec.spec.reset_session {
-            let n = self.clone();
-            let c = rec.spec.console.clone().unwrap();
-            tokio::spawn(async move {
-                let _g = n.console.lock().await;
-                if let Err(e) = send(&c, Agent(c.agent).reset_command()).await {
-                    eprintln!("reset {id}: {e}")
-                }
-            });
+        self.active
+            .lock()
+            .unwrap()
+            .insert(path, rec.spec.queue.clone());
+        if let Err(e) = rec.transition(self, RunEvent::Started, None) {
+            eprintln!("record start {id}: {e:#}");
         }
         self.watch(rec, policy, Some(child));
-        Ok(id)
+        Ok(())
+    }
+    async fn dispatch(self: &Arc<Self>) {
+        loop {
+            self.ready.notified().await;
+            let mut pending = self.launches.lock().await;
+            while fs::read_to_string(state().join("approval")).is_ok_and(|v| v == self.c.hub_url) {
+                let Some(order) = next_ready(&pending, &self.active.lock().unwrap()) else {
+                    break;
+                };
+                let mut rec = pending.remove(&order).unwrap();
+                let prepared = (|| -> Result<_> {
+                    let policy = self
+                        .c
+                        .profiles
+                        .get(&rec.spec.profile)
+                        .context("missing profile")?;
+                    let path = rec.path();
+                    ensure!(
+                        path.canonicalize()? == path
+                            && rec.spec.memo_path.canonicalize()? == rec.spec.memo_path
+                            && memo_metadata(&rec.spec.memo_path)?.1 == rec.spec.memo_sha256,
+                        "queued inputs changed"
+                    );
+                    let control = control_dir(path)?;
+                    for marker in ["stop", "stopped", "pause", "paused"] {
+                        ensure!(!control.join(marker).exists(), "pending marker {marker}");
+                    }
+                    Ok((policy.clone(), Self::prepare(&rec.spec, policy)?))
+                })();
+                match prepared {
+                    Ok((policy, cmd)) => {
+                        if let Err(e) = self.start(rec, policy, cmd) {
+                            eprintln!("queue start: {e:#}")
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("queue preparation: {e:#}");
+                        if let Err(e) = rec.transition(
+                            self,
+                            RunEvent::Failed {
+                                reason: Failure::Sandbox,
+                            },
+                            None,
+                        ) {
+                            eprintln!("queue failure: {e:#}");
+                        }
+                    }
+                }
+            }
+        }
     }
     fn watch(self: &Arc<Self>, rec: Record, p: SandboxPolicy, child: Option<std::process::Child>) {
         let n = self.clone();
@@ -313,11 +428,23 @@ impl Node {
                 eprintln!("monitor: {e:#}")
             }
             n.active.lock().unwrap().remove(&path);
+            n.ready.notify_one();
         });
     }
     async fn action(self: &Arc<Self>, cmd: &protocol::Command) -> Result<()> {
         let id = cmd.run_id;
-        let r = Record::load(id)?;
+        let mut pending = self.launches.lock().await;
+        let mut r = Record::load(id)?;
+        if r.status == RunState::Queued {
+            ensure!(
+                matches!(cmd.action, Action::Stop { .. }),
+                "queued run can only be stopped"
+            );
+            r.transition(self, RunEvent::Stopped, None)?;
+            pending.remove(&r.order);
+            return Ok(());
+        }
+        drop(pending);
         let path = r.path();
         if r.status.terminal()
             && matches!(
@@ -333,8 +460,8 @@ impl Node {
                 ensure!(!dir(id).join("unsafe").exists(), "resource alarm active");
                 FileA2Control.clear_pause(path)?
             }
-            Action::Stop { force: false } => FileA2Control.request_stop(path)?,
-            Action::Stop { force: true } => {
+            Action::Stop { force: false, .. } => FileA2Control.request_stop(path)?,
+            Action::Stop { force: true, .. } => {
                 fs::write(dir(id).join("forced"), "")?;
                 kill(id).await?
             }
@@ -652,7 +779,8 @@ fn approval(n: &Node, status: NodeState) -> Result<()> {
     let path = state().join("approval");
     if status == NodeState::Approved {
         if fs::read_to_string(&path).ok().as_ref() != Some(&n.c.hub_url) {
-            atomic(&path, n.c.hub_url.as_bytes())?
+            atomic(&path, n.c.hub_url.as_bytes())?;
+            n.ready.notify_one();
         }
     } else if path.exists() {
         fs::remove_file(path)?;
@@ -765,10 +893,16 @@ async fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
         n.emit(EventBody::Ack { run_id, wake_id })?;
         return Ok(json!({"acked":run_id}));
     }
-    let spec: RunSpec = serde_json::from_value(v.get("submission").cloned().unwrap_or(v))?;
+    let spec: RunSpec = serde_json::from_value(
+        v.get("queued_submission")
+            .or_else(|| v.get("submission"))
+            .cloned()
+            .unwrap_or(v),
+    )?;
     let is_test = spec.is_test;
     let id = n.launch(spec).await?;
-    let saved = Record::load(id)?.spec;
+    let record = Record::load(id)?;
+    let saved = record.spec;
     let hostname = env::var("A2_NODE").unwrap_or_else(|_| {
         fs::read_to_string("/etc/hostname")
             .unwrap_or_default()
@@ -776,7 +910,7 @@ async fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
             .to_owned()
     });
     Ok(
-        json!({"hostname":hostname,"run_id":id,"state":"SUBMITTED","is_test":is_test,"session_id":saved.session.id,"session_name":saved.session.name,"run_name":saved.run_name,"memo_title":saved.memo_title}),
+        json!({"hostname":hostname,"run_id":id,"state":record.status,"queue":saved.queue,"is_test":is_test,"session_id":saved.session.id,"session_name":saved.session.name,"run_name":saved.run_name,"memo_title":saved.memo_title}),
     )
 }
 pub async fn daemon() -> Result<()> {
@@ -796,11 +930,12 @@ pub async fn daemon() -> Result<()> {
     let _ = fs::remove_file(&sock);
     let listener = UnixListener::bind(sock)?;
     let n = Arc::new(Node {
-        launches: tokio::sync::Mutex::new(()),
+        launches: tokio::sync::Mutex::new(Pending::new()),
+        ready: tokio::sync::Notify::new(),
         id: super::node_id(&state())?,
         c: config()?,
         lock: Mutex::new(()),
-        active: Mutex::new(HashSet::new()),
+        active: Mutex::new(Active::new()),
         console: tokio::sync::Mutex::new(()),
     });
     for d in fs::read_dir(state().join("runs"))? {
@@ -810,6 +945,13 @@ pub async fn daemon() -> Result<()> {
         }
         let mut rec: Record = from_slice(&fs::read(file)?)?;
         if rec.status.terminal() {
+            continue;
+        }
+        if rec.status == RunState::Queued {
+            ensure!(
+                n.launches.lock().await.insert(rec.order, rec).is_none(),
+                "duplicate queue order"
+            );
             continue;
         }
         if rec.boot != boot() || group(rec.spec.id).await.is_none() {
@@ -826,10 +968,16 @@ pub async fn daemon() -> Result<()> {
                     .get(&rec.spec.profile)
                     .context("missing profile")?
                     .clone();
-            n.active.lock().unwrap().insert(rec.path().to_owned());
+            n.active
+                .lock()
+                .unwrap()
+                .insert(rec.path().to_owned(), rec.spec.queue.clone());
             n.watch(rec, policy, None);
         }
     }
+    let worker = n.clone();
+    n.ready.notify_one();
+    tokio::spawn(async move { worker.dispatch().await });
     let hub = n.clone();
     tokio::spawn(async move {
         loop {

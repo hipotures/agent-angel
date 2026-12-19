@@ -68,7 +68,7 @@ pub async fn ingest(h: &Hub, e: &Event) -> Result<()> {
             } else {
                 None
             };
-            q("UPDATE runs SET state=?,exit_code=?,fail_reason=?,started_at=coalesce(started_at,?),finished_at=? WHERE id=?").bind(label(next)).bind(exit_code).bind(reason).bind(e.created_at_ms/1000).bind(next.terminal().then_some(e.created_at_ms/1000)).bind(id).execute(&mut *db).await?;
+            q("UPDATE runs SET state=?,exit_code=?,fail_reason=?,started_at=CASE WHEN state='QUEUED' AND ? THEN NULL ELSE coalesce(started_at,?) END,finished_at=? WHERE id=?").bind(label(next)).bind(exit_code).bind(reason).bind(next.terminal()).bind(e.created_at_ms/1000).bind(next.terminal().then_some(e.created_at_ms/1000)).bind(id).execute(&mut *db).await?;
             Some(*run_id)
         }
         EventBody::Alert { run_id, .. } => {

@@ -149,8 +149,8 @@ a2 session close f3-search
 Session names are unique and case-sensitive. Use 1–80 ASCII letters, digits,
 hyphens or underscores. The first step creates the session on a node. Later
 steps can use different directories on that same node. Only one step can run
-at a time in a session. Wait for the active step to finish before closing the
-session. A closed session cannot accept new runs.
+at a time in a session. Wait for all running and queued steps to finish before
+closing the session. A closed session cannot accept new runs.
 
 Submitting with `--session` requires a reachable Hub. If you omit it, the node
 uses `.a2/session_id` to associate the directory with a session. If you omit
@@ -159,6 +159,40 @@ uses `.a2/session_id` to associate the directory with a session. If you omit
 Commands accept a name or a unique UUID prefix. Use a longer prefix if several
 IDs match. Quote names beginning with `#` in the shell. The CLI displays times
 in UTC. Use `--json` for full IDs and Unix timestamps.
+
+### Queue independent runs
+
+Use the same `--queue` from the first submission onward to serialize trials
+on one node, even across sessions. Each command submits and schedules one
+run. The first starts immediately. Later runs wait in acceptance order.
+Prepare a separate directory, runner and memo for every outstanding step.
+
+```sh
+a2 submit --queue gpu0 --session test-a --name baseline --session-dir trial-a --memo memo.md --profile gpu-session --no-wake -- ./runner
+a2 submit --queue gpu0 --session test-b --name variant --session-dir trial-b --memo memo.md --profile gpu-session --no-wake -- ./runner
+a2 status --all
+a2 session list
+```
+
+Queue names follow the session naming rules and require a reachable Hub at
+submission. They do not select hardware. Different queues and unqueued runs
+can overlap. Within one session, all outstanding steps must use the same
+queue. A paused run holds its slot. Success, failure or a stop releases it.
+For steps that depend on the result, decide what to submit after the wake.
+The node restores waiting jobs on restart. Keep inputs unchanged until done.
+
+The Sessions view shows the running or paused step first, then the earliest
+waiting step (`QUEUED`), otherwise the last outcome. A successful open session
+shows `IDLE`. A closed session shows `CLOSED`. The API returns this as
+`activity` and keeps `status` for the open/closed lifecycle.
+
+Use `a2 stop RUN_ID --reason "Duplicate trial"` to cancel a waiting step or
+request a cooperative stop. A stop affects just that step. To cancel a batch,
+cancel waiting steps first. Check `a2 commands` and `a2 status RUN_ID` for
+confirmation. Stop reasons are visible on the Hub. Never include secrets.
+
+Upgrade the Hub, CLI and node together. Reinstall the CLI to refresh the
+bundled skill and restart the idle daemon before using queues.
 
 ### Commands and memos
 
@@ -293,7 +327,7 @@ If present, write `.a2/checkpoint.json` atomically, remove `.a2/stop` and exit
 with code 75. If `.a2/pause` exists, release the GPU, create `.a2/paused` and
 check the markers every five seconds. Remove `.a2/paused` when the pause ends.
 
-`a2 stop ID --force -y` stops the systemd scope without guaranteeing a
+`a2 stop ID --reason "Runner unresponsive" --force -y` stops the systemd scope without guaranteeing a
 checkpoint. Use `a2 continue ID --no-wake` to resume without a console.
 To specify a separate resume command, pass
 `--resume-cmd '["./runner","--resume"]'` at submission.
@@ -323,6 +357,8 @@ runs with the user's permissions. `MemoryMax` limits RAM. The node monitors VRAM
 cargo fmt --all -- --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
+cargo build --workspace --locked
+python3 crates/angel-hub/tests/queues.py
 cargo test -p angel-cli --locked --test local -- --ignored
 cargo build --workspace --release --locked
 ```
@@ -342,6 +378,8 @@ access, use Pangolin and block direct access to the Hub port.
 | POST /api/v1/nodes/enroll | Enrollment | EnrollmentReply |
 | POST /api/v1/events | Event | EventReceipt |
 | GET /api/v1/ws | NodeFrame after WebSocket upgrade | HubFrame |
+| POST /api/v1/queued-submissions | Submitted event with queue name | Session ID, session name and step name |
+| POST /api/v1/runs/{id}/stop | Required reason (1–512 printable characters), optional force | Stop command |
 | POST /api/v1/submissions | Event with Submitted payload | Session ID, session name and step name |
 | GET /api/v1/sessions | Optional `include_tests` | Session list |
 | GET /api/v1/sessions/{name} | Name or ID | Session, steps, alerts and wakes |

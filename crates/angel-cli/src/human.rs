@@ -7,6 +7,8 @@ const RUN: &[(&str, &str)] = &[
     ("ID", "run_id"),
     ("NODE", "hostname"),
     ("STATE", "state"),
+    ("QUEUE", "queue"),
+    ("STOP REASON", "stop_reason"),
     ("WAKE", "wake_state"),
     ("STARTED UTC", "started_at"),
     ("DURATION", "duration"),
@@ -24,7 +26,8 @@ const SESSION: &[(&str, &str)] = &[
     ("SESSION", "name"),
     ("ID", "id"),
     ("NODE", "hostname"),
-    ("STATUS", "status"),
+    ("STATUS", "activity"),
+    ("QUEUE", "queue"),
     ("RUNS", "run_count"),
     ("CREATED UTC", "created_at"),
     ("CLOSED UTC", "closed_at"),
@@ -51,7 +54,11 @@ fn clean(s: &str) -> String {
         .collect()
 }
 fn cell(row: &Value, key: &str) -> String {
-    let value = &row[key];
+    let value = if key == "activity" && row[key].is_null() {
+        &row["status"]
+    } else {
+        &row[key]
+    };
     if key == "duration" {
         let Some(start) = row["started_at"].as_i64() else {
             return "-".into();

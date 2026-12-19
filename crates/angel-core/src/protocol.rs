@@ -71,6 +71,8 @@ pub enum Action {
     },
     Unpause,
     Stop {
+        #[serde(default)]
+        reason: String,
         force: bool,
     },
     Continue {

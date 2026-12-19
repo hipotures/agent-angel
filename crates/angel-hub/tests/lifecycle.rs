@@ -7,6 +7,7 @@ use std::time::Duration;
 fn sample() -> RunSpec {
     let node = NodeId::random();
     RunSpec {
+        queue: None,
         named_session: false,
         run_name: None,
         memo_title: String::new(),

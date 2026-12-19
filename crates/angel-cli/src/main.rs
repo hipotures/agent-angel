@@ -50,6 +50,9 @@ enum Cmd {
         /// Stable research session slug (ASCII letters, digits, hyphens and underscores).
         #[arg(long)]
         session: Option<String>,
+        /// Start automatically in this node-local FIFO queue (one running job per queue).
+        #[arg(long)]
+        queue: Option<String>,
         /// Run name. Defaults to the next numbered step.
         #[arg(long)]
         name: Option<String>,
@@ -102,6 +105,8 @@ enum Cmd {
     },
     Stop {
         id: String,
+        #[arg(long)]
+        reason: String,
         #[arg(long)]
         force: bool,
     },
@@ -221,6 +226,7 @@ async fn execute(cli: Cli) -> Result<Value> {
         }
         Submit {
             session,
+            queue,
             name,
             is_test,
             memo,
@@ -254,6 +260,7 @@ async fn execute(cli: Cli) -> Result<Value> {
             };
             let named_session = session.is_some();
             let spec = RunSpec {
+                queue,
                 named_session,
                 run_name: name,
                 memo_title: String::new(),
@@ -287,7 +294,12 @@ async fn execute(cli: Cli) -> Result<Value> {
             };
             spec.validate()?;
             // An old daemon must not silently ignore the new session/name fields.
-            return local(json!({"submission":spec})).await;
+            return local(if spec.queue.is_some() {
+                json!({"queued_submission":spec})
+            } else {
+                json!({"submission":spec})
+            })
+            .await;
         }
         Status { id: Some(id), .. } => get(&format!("runs/{}", segment(&id))),
         Status { node, all, .. } => get("runs").query(&[(
@@ -315,11 +327,12 @@ async fn execute(cli: Cli) -> Result<Value> {
             post(&format!("runs/{}/pause", segment(&id))).json(&json!({"reason":reason}))
         }
         Unpause { id } => post(&format!("runs/{}/unpause", segment(&id))),
-        Stop { id, force } => {
+        Stop { id, force, reason } => {
             if force {
                 confirm(cli.yes)?
             }
-            post(&format!("runs/{}/stop", segment(&id))).json(&json!({"force":force}))
+            post(&format!("runs/{}/stop", segment(&id)))
+                .json(&json!({"force":force,"reason":reason}))
         }
         Continue { id, no_wake } => {
             post(&format!("runs/{}/continue", segment(&id))).json(&json!({"no_wake":no_wake}))

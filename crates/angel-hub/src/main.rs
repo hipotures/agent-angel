@@ -1,5 +1,5 @@
 use angel_core::{protocol::*, *};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
     extract::{
@@ -87,6 +87,7 @@ async fn main() -> Result<()> {
     });
     let api = Router::new()
         .route("/api/v1/submissions", post(sessions::submit))
+        .route("/api/v1/queued-submissions", post(sessions::submit))
         .route("/api/v1/sessions/{id}", get(sessions::show))
         .route(ENROLL, post(enroll))
         .route(WS, get(ws))
@@ -268,6 +269,8 @@ const RUNS_SQL: &str = "SELECT json_object(
     'memo_title',r.memo_title,'memo_path',r.memo_path,'memo_sha256',r.memo_sha256,
     'is_test',json(iif(json_extract(r.spec,'$.is_test'),'true','false')),
     'node_id',r.compute_node_id,'hostname',n.hostname,'state',r.state,'account_id',r.account_id,
+    'queue',json_extract(r.spec,'$.queue'),
+    'stop_reason',(SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='STOP' ORDER BY rowid DESC LIMIT 1),
     'exit_code',r.exit_code,'fail_reason',r.fail_reason,'created_at',r.created_at,
     'started_at',r.started_at,'finished_at',r.finished_at,
     'pause_requested',json(iif(r.pause_requested,'true','false')),
@@ -343,7 +346,17 @@ async fn control(
                     return Err(anyhow::anyhow!("session is closed").into());
                 }
             }
-            let node:String=scalar("SELECT compute_node_id FROM runs JOIN nodes ON nodes.id=runs.compute_node_id WHERE runs.id=? AND status='APPROVED' AND CASE WHEN ?='continue' THEN state IN ('STOPPED','HUNG','FAILED') ELSE state IN ('SUBMITTED','RUNNING','PAUSED') END").bind(&id).bind(&act).fetch_one(&mut *tx).await?;
+            let node: String = scalar(
+                "SELECT compute_node_id FROM runs JOIN nodes ON nodes.id=runs.compute_node_id
+                 WHERE runs.id=?1 AND status='APPROVED' AND CASE
+                 WHEN ?2='stop' AND state='QUEUED' THEN 1
+                 WHEN ?2='continue' THEN state IN ('STOPPED','HUNG','FAILED')
+                 ELSE state IN ('SUBMITTED','RUNNING','PAUSED') END",
+            )
+            .bind(&id)
+            .bind(&act)
+            .fetch_one(&mut *tx)
+            .await?;
             let action = match act.as_str() {
                 "pause" => Action::Pause {
                     reason: body["reason"].as_str().unwrap_or("operator").into(),
@@ -353,6 +366,16 @@ async fn control(
                     no_wake: body["no_wake"] == true,
                 },
                 "stop" => Action::Stop {
+                    reason: body["reason"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| {
+                            !s.is_empty()
+                                && s.chars().count() <= 512
+                                && !s.chars().any(char::is_control)
+                        })
+                        .context("stop reason must contain 1-512 printable characters")?
+                        .into(),
                     force: body["force"] == true,
                 },
                 _ => return Err(anyhow::anyhow!("unsupported action").into()),

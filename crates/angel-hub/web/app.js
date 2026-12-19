@@ -60,9 +60,9 @@ zonePicker.onchange = () => {
 };
 const shared = {session_name:'Session',run_name:'Run',run_id:'Run ID',hostname:'Node',is_test:'Type',memo_title:'Memo'};
 const columns = {
-  sessions:{name:'Session',hostname:'Node',status:'Status',run_count:'Runs',memo_title:'Last memo',created_at:'Created',closed_at:'Closed',id:'Session ID'},
+  sessions:{name:'Session',display_name:'Title',hostname:'Node',activity:'Status',queue:'Queue',run_count:'Runs',memo_title:'Last memo',created_at:'Created',closed_at:'Closed',id:'Session ID'},
   nodes: {hostname:'Node',status:'Status',last_seen_at:'Last seen',capabilities:'Capabilities',id:'Node ID'},
-  runs: {...shared,step:'Step',state:'State',started_at:'Start',finished_at:'Finished',exit_code:'Exit code',fail_reason:'Failure reason',wake_state:'Wake',memo_path:'Memo path',memo_sha256:'Memo SHA-256',account_id:'Account'},
+  runs: {...shared,step:'Step',state:'State',queue:'Queue',stop_reason:'Stop requested because',started_at:'Start',finished_at:'Finished',exit_code:'Exit code',fail_reason:'Failure reason',wake_state:'Wake',memo_path:'Memo path',memo_sha256:'Memo SHA-256',account_id:'Account'},
   wakes: {...shared,account_id:'Account',state:'State',event_type:'Event',attempts:'Attempts',next_attempt_at:'Next attempt',last_error:'Last error',id:'Wake ID'}
 };
 const short = value => value?.slice(0,8) || '—';
@@ -374,7 +374,7 @@ function drawList() {
     const card = existing.get(id) ?? makeCard(id);
     existing.delete(id);
     if (list.children[i]!==card) list.insertBefore(card,list.children[i] ?? null);
-    const state = record.state ?? record.status;
+    const state = record.activity ?? record.state ?? record.status;
     const testTag = card.querySelector('.test-tag');
     if (testTag.hidden === !!record.is_test) testTag.hidden = !record.is_test;
     const badge = card.querySelector('.state');
@@ -386,15 +386,16 @@ function drawList() {
     if (view!=='nodes') setText(card.querySelector('.memo'),record.memo_title || '—');
     if (view==='sessions') {
       card.dataset.name=record.name;
-      setText(heading,record.name);
-      setText(summary,record.hostname+' · '+record.run_count+(record.run_count===1?' run':' runs'));
+      setText(heading,record.display_name || record.name);
+      heading.title=record.name;
+      setText(summary,[record.hostname,record.queue && 'Queue '+record.queue,record.run_count+(record.run_count===1?' run':' runs')].filter(Boolean).join(' · '));
     } else if (view==='nodes') {
       setText(heading,record.hostname);
       setText(summary,'Last seen · '+date(record.last_seen_at));
     } else {
       sessionLink(card.querySelector('.session-link'),record.session_name,record);
       setText(heading,stepName(record)+' · '+short(record.run_id));
-      setText(summary,view==='runs' ? [record.hostname,date(record.started_at),record.fail_reason].filter(Boolean).join(' · ') :
+      setText(summary,view==='runs' ? [record.hostname,record.queue && "Queue "+record.queue,date(record.started_at),record.fail_reason,record.stop_reason].filter(Boolean).join(' · ') :
         [record.hostname,record.account_id,record.last_error || record.event_type,'Attempts: '+record.attempts].filter(Boolean).join(' · '));
     }
     markSelected(card);
@@ -501,7 +502,10 @@ function drawTimeline() {
     return;
   }
   const {hostname,status,runs,events,dashboard_url} = sessionData;
-  setText($('#session-meta'),[hostname,status,runs.length+(runs.length===1?' run':' runs')].join(' · '));
+  const title=$(sessionName?'h1':'#timeline-title');
+  setText(title,sessionData.display_name || sessionData.name);
+  title.title=sessionData.name;
+  setText($('#session-meta'),[hostname,sessionData.activity || status,sessionData.queue && 'Queue '+sessionData.queue,runs.length+(runs.length===1?' run':' runs')].filter(Boolean).join(' · '));
   const charts=$('#charts');
   charts.hidden=!dashboard_url;
   if (dashboard_url) charts.href=dashboard_url;
@@ -516,7 +520,7 @@ function drawTimeline() {
   let index=0, current;
   for (const run of runs) {
     const history=grouped.get(run.run_id) ?? [];
-    const words=[run.session_name,run.run_name,run.hostname,run.memo_title,run.state,run.run_id,
+    const words=[run.session_name,run.run_name,run.hostname,run.memo_title,run.state,run.run_id,run.queue,run.stop_reason,
       ...history.flatMap(e=>[e.kind,e.code,e.summary,e.state,e.cause])];
     if (query && !words.join(' ').toLowerCase().includes(query)) continue;
     if (!current || run.run_id===selected) current=run;
@@ -531,13 +535,14 @@ function drawTimeline() {
       const label=stepName(run);
       const step='#'+run.step;
       const title=element('h2','','tm-panel__title');
-      const name=[step,label===step?null:label,short(run.run_id),run.is_test?'TEST':null].filter(Boolean).join(' · ');
+      const name=[step,run.queue && 'Queue '+run.queue,label===step?null:label,short(run.run_id),run.is_test?'TEST':null].filter(Boolean).join(' · ');
       title.append(detailsButton(run.run_id,name));
       heading.append(title,element('span',run.state,'state '+tone(run.state)));
       const body=element('div','','tm-panel__body');
       const summary=element('div','','step-summary');
       summary.append(element('p',run.memo_title || 'No memo title','memo'),element('span','','event-count'));
       body.append(element('div',[date(run.started_at || run.created_at),run.finished_at && '→ '+date(run.finished_at)].filter(Boolean).join(' '),'stamp'),summary);
+      if (run.stop_reason) body.append(element('p','Stop requested · '+run.stop_reason));
       if (run.fail_reason) body.append(element('p',run.fail_reason,'bad'));
       item.append(heading,body);
       stepContent.set(item,signature);
@@ -591,6 +596,7 @@ function navigate() {
   $('#list').replaceChildren();
   $('#search').value = restore?.query ?? (returning ? overview?.query ?? '' : '');
   setText($('#message'),'');
+  $('h1').removeAttribute('title');
   setText($('h1'),sessionName || labels[view]);
   document.title = 'Agent Angel · '+labels[view];
   for (const link of document.querySelectorAll('.tm-nav__item')) {
