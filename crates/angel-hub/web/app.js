@@ -602,6 +602,125 @@ async function approve() {
     if (view==='nodes' && selected===node.id) setText($('#message'),'Could not confirm approval. Check the node status.');
   } finally { approvalPending=false; }
 }
+const zoomDialog=$('#panel-zoom');
+const zoomControls=new Map();
+let zoomedPanel, zoomSlot, zoomFollowDetail=false;
+const expandIcon='M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4';
+const collapseIcon='M2 6h4V2M14 6h-4V2M10 14v-4h4M6 14v-4H2';
+
+function zoomIconButton(label,path) {
+  const button=element('button','','tm-btn tm-btn--ghost tm-btn--sm tm-btn--icon');
+  button.type='button';
+  button.setAttribute('aria-label',label);
+  button.dataset.tmTip=label;
+  button.innerHTML='<svg class="tm-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="'+path+'"/></svg>';
+  return button;
+}
+function setZoomButton(panel,active) {
+  const button=zoomControls.get(panel).toggle;
+  const label=active?'Close expanded panel':'Expand panel';
+  button.setAttribute('aria-label',label);
+  button.dataset.tmTip=label;
+  button.querySelector('path').setAttribute('d',active?collapseIcon:expandIcon);
+  button.setAttribute('aria-expanded',String(active));
+}
+function zoomRecordRows() {
+  return Array.from($(sessionName?'#steps':'#list').rows);
+}
+function moveZoomRecord(delta) {
+  const rows=zoomRecordRows();
+  const index=rows.findIndex(row=>row.dataset.id===selected);
+  const next=rows[index+delta];
+  if (index<0 || !next) return;
+  selected=next.dataset.id;
+  setText($('#message'),'');
+  drawList();
+  zoomDialog.scrollTop=0;
+}
+function updateZoomNavigation() {
+  if (!zoomedPanel) return;
+  if (zoomedPanel.hidden) {
+    const fallback=sessionName?$('#timeline-list'):$('#records');
+    if (!fallback.hidden && fallback!==zoomedPanel && view!=='dashboard') showZoomPanel(fallback);
+    else zoomDialog.close();
+    return;
+  }
+  const controls=zoomControls.get(zoomedPanel);
+  const rows=zoomRecordRows();
+  const index=rows.findIndex(row=>row.dataset.id===selected);
+  const inspector=zoomedPanel.id==='detail' || (zoomedPanel.id==='timeline-list' && !sessionName);
+  controls.navigation.hidden=!inspector;
+  controls.back.textContent=sessionName?'Steps':'Records';
+  controls.back.setAttribute('aria-label',sessionName?'Back to steps':'Back to records');
+  controls.previous.disabled=index<=0;
+  controls.next.disabled=index<0 || index>=rows.length-1;
+  setText(controls.position,index>=0?(index+1)+' / '+rows.length:'');
+}
+function restoreZoomPanel() {
+  const previous=zoomedPanel;
+  if (!previous) return null;
+  const controls=zoomControls.get(previous);
+  controls.navigation.hidden=true;
+  setZoomButton(previous,false);
+  zoomSlot.replaceWith(previous);
+  zoomedPanel=undefined;
+  zoomSlot=undefined;
+  return previous;
+}
+function showZoomPanel(panel) {
+  if (!panel || panel.hidden) return;
+  if (zoomedPanel===panel) {updateZoomNavigation();return;}
+  const previous=restoreZoomPanel();
+  zoomSlot=element('div','');
+  zoomSlot.dataset.zoomSlot=panel.id;
+  zoomSlot.style.height=panel.getBoundingClientRect().height+'px';
+  zoomSlot.setAttribute('aria-hidden','true');
+  panel.replaceWith(zoomSlot);
+  zoomDialog.append(panel);
+  zoomedPanel=panel;
+  setZoomButton(panel,true);
+  const heading=panel.querySelector('[data-expand-head] :is(h2,h3,strong)');
+  zoomDialog.setAttribute('aria-label','Expanded '+(heading?.textContent || 'panel'));
+  if (!zoomDialog.open) zoomDialog.showModal();
+  zoomDialog.scrollTop=0;
+  if (!sessionName && (previous?.id==='timeline-list' || panel.id==='timeline-list') && sessionData) drawTimeline();
+  updateZoomNavigation();
+  zoomControls.get(panel).toggle.focus({preventScroll:true});
+}
+for (const panel of document.querySelectorAll('[data-expand-panel]')) {
+  const group=element('div','','row');
+  group.dataset.zoomControls='';
+  const navigation=element('div','','row');
+  navigation.hidden=true;
+  const back=element('button','Records','tm-btn tm-btn--ghost tm-btn--sm');
+  back.type='button';
+  back.onclick=()=>showZoomPanel(sessionName?$('#timeline-list'):$('#records'));
+  const previous=zoomIconButton('Previous record','M10 3L5 8l5 5');
+  const next=zoomIconButton('Next record','M6 3l5 5-5 5');
+  previous.onclick=()=>moveZoomRecord(-1);
+  next.onclick=()=>moveZoomRecord(1);
+  const position=element('span','','tm-meta');
+  navigation.append(back,previous,position,next);
+  const toggle=zoomIconButton('Expand panel',expandIcon);
+  toggle.setAttribute('aria-controls','panel-zoom');
+  toggle.setAttribute('aria-expanded','false');
+  toggle.onclick=()=>zoomedPanel===panel?zoomDialog.close():showZoomPanel(panel);
+  group.append(navigation,toggle);
+  const heading=panel.querySelector('[data-expand-head]');
+  if (panel.id==='timeline-list') $('#session-meta').before(group);
+  else heading.append(group);
+  zoomControls.set(panel,{toggle,navigation,back,previous,next,position});
+}
+zoomDialog.addEventListener('close',()=>{
+  zoomFollowDetail=false;
+  const previous=restoreZoomPanel();
+  if (previous?.id==='timeline-list' && !sessionName && sessionData) drawTimeline();
+  if (previous && !previous.hidden) zoomControls.get(previous).toggle.focus({preventScroll:true});
+});
+zoomDialog.addEventListener('click',event=>{
+  if (event.target===zoomDialog) zoomDialog.close();
+});
+
 function detailsButton(id,label='',target='detail') {
   const button = element('button',label,'tm-btn tm-btn--ghost tm-btn--sm');
   button.dataset.recordSelect='';
@@ -615,6 +734,10 @@ function detailsButton(id,label='',target='detail') {
     selected = id;
     setText($('#message'),'');
     drawList();
+    if (zoomDialog.open) {
+      showZoomPanel(document.getElementById(target));
+      return;
+    }
     if (matchMedia('(max-width:1199px)').matches) {
       const active=target==='timeline-list' && $('#steps [data-state="RUNNING"]');
       if (active) active.scrollIntoView({block:'center'});
@@ -718,6 +841,7 @@ function drawList() {
     showDetails(null);
     selectTimeline(current?.name || '');
   } else showDetails(current);
+  updateZoomNavigation();
 }
 let sessionsAvailable=true;
 let timelineOrigin, revealStep=false, initialStep=false;
@@ -815,6 +939,7 @@ function drawTimeline() {
   if (!sessionData) {
     showDetails(null);
     setText($('#timeline-note'),'Loading session…');
+    updateZoomNavigation();
     return;
   }
   const {hostname,status,runs,events,dashboard_url} = sessionData;
@@ -834,7 +959,7 @@ function drawTimeline() {
   if (dashboard_url) charts.href=dashboard_url;
   const query=sessionName ? $('#search').value.trim().toLowerCase() : '';
   const list=$('#steps');
-  const compact=!sessionName;
+  const compact=!sessionName && zoomedPanel?.id!=='timeline-list';
   const headers=compact ? ['Step / run','Status','Started'] : ['Step / run','Status','Started','Memo / events'];
   tableHead($('#steps-head'),headers);
   if (sessionName) filterOptions(runs);
@@ -912,9 +1037,17 @@ function drawTimeline() {
     }
   }
   setText($('#timeline-note'),index?'':'No matching runs');
+  if (zoomFollowDetail && sessionName && current && zoomDialog.open) {
+    zoomFollowDetail=false;
+    showZoomPanel($('#detail'));
+  }
+  updateZoomNavigation();
 }
 
 function navigate() {
+  const keepZoom=zoomDialog.open;
+  if (keepZoom) restoreZoomPanel();
+  zoomFollowDetail=false;
   const [name,slug] = location.hash.slice(1).split('/');
   const previousSession=sessionName;
   const restore=previousSession && timelineOrigin?.view===name ? timelineOrigin : null;
@@ -967,7 +1100,15 @@ function navigate() {
     window.scrollTo(0,overview?.y ?? 0);
     $('#steps [aria-current=true] button')?.focus({preventScroll:true});
   }
-  if ((entering || returning) && matchMedia('(min-width:1200px) and (prefers-reduced-motion:no-preference)').matches) {
+  if (keepZoom) {
+    if (view==='dashboard') showZoomPanel($('#run-activity'));
+    else if (sessionName) {
+      zoomFollowDetail=$('#detail').hidden;
+      showZoomPanel(zoomFollowDetail?$('#timeline-list'):$('#detail'));
+    } else if (returning && !$('#timeline-list').hidden) showZoomPanel($('#timeline-list'));
+    else showZoomPanel($('#records'));
+  }
+  if (!keepZoom && (entering || returning) && matchMedia('(min-width:1200px) and (prefers-reduced-motion:no-preference)').matches) {
     const dx=oldLeft-panel.getBoundingClientRect().left;
     panel.animate([{transform:'translateX('+dx+'px)',opacity:.5},{transform:'none',opacity:1}],{duration:190,easing:'ease-out'});
   }

@@ -47,15 +47,15 @@
 <div id="dashboard-alert" hidden></div>
 <div id="attention-alert" hidden></div>
 <div class="tm-kpi-strip" id="metrics"></div>
-<section class="tm-region">
-<div class="tm-region__head"><h2 class="tm-region__title">Run activity</h2></div>
-<div class="tm-panel-grid"><article class="tm-panel">
-<div class="tm-panel__head"><h3 class="tm-panel__title">Finished runs · 24 h</h3>
+<section class="tm-region" id="run-activity" data-expand-panel>
+<div class="tm-region__head" data-expand-head><h2 class="tm-region__title">Run activity</h2></div>
+<div class="tm-panel-grid"><article class="tm-panel" id="finished-runs-panel" data-expand-panel>
+<div class="tm-panel__head" data-expand-head><h3 class="tm-panel__title">Finished runs · 24 h</h3>
 <div class="row legend"><span class="good">■ Completed</span><span class="bad">■ Failed or hung</span><span>■ Stopped</span></div></div>
 <div class="tm-panel__body"><div id="chart" class="tm-chart" tabindex="0" role="img" aria-label="Finished runs by hour. Use left and right arrow keys to inspect values."></div><div id="chart-readout" class="tm-chart-readout" aria-live="polite"></div><div id="chart-empty" class="tm-state" hidden><div class="tm-state__title">No finished runs</div></div></div>
-</article><article class="tm-panel"><div class="tm-panel__head"><h3 class="tm-panel__title">Current run states</h3></div><div class="tm-panel__body" id="state-summary"></div></article></div></section>
-<section class="tm-region">
-<div class="tm-region__head"><h2 class="tm-region__title">Running, queued and recent runs</h2><a class="tm-btn tm-btn--ghost tm-btn--sm" href="#runs">All runs<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14m-7-7 7 7-7 7"/></svg></a></div>
+</article><article class="tm-panel" id="run-states-panel" data-expand-panel><div class="tm-panel__head" data-expand-head><h3 class="tm-panel__title">Current run states</h3></div><div class="tm-panel__body" id="state-summary"></div></article></div></section>
+<section class="tm-region" id="recent-runs-panel" data-expand-panel>
+<div class="tm-region__head" data-expand-head><h2 class="tm-region__title">Running, queued and recent runs</h2><a class="tm-btn tm-btn--ghost tm-btn--sm" href="#runs">All runs<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14m-7-7 7 7-7 7"/></svg></a></div>
 <div class="tm-table-wrap tm-table-wrap--flush"><table id="recent-runs" class="tm-table tm-table--stack">
 <thead><tr><th>Session</th><th>Run</th><th>ID</th><th>Node</th><th>State</th><th>Start</th><th>Exit</th><th>Memo</th></tr></thead>
 <tbody></tbody></table></div>
@@ -63,13 +63,13 @@
 </section>
 </div>
 <div id="workspace" hidden>
-<section id="records" class="tm-region">
-<header class="tm-region__head"><h2 id="records-title" class="tm-region__title"></h2><span id="record-count" class="tm-panel__meta"></span></header>
+<section id="records" class="tm-region" data-expand-panel>
+<header class="tm-region__head" data-expand-head><h2 id="records-title" class="tm-region__title"></h2><span id="record-count" class="tm-panel__meta"></span></header>
 <div id="filter" class="tm-toolbar" role="search"><div class="tm-input-group"><span class="tm-affix" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></span><input type="search" class="tm-input" placeholder="Search…" aria-label="Search" id="search"></div><select id="status-filter" class="tm-select" aria-label="Status"></select><select id="tag-filter" class="tm-select" aria-label="Tag"></select></div>
 <div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table tm-table--stack"><thead id="list-head"></thead><tbody id="list"></tbody></table></div><div id="empty" class="tm-state"></div></section>
-<section id="timeline-list" class="tm-region" hidden>
+<section id="timeline-list" class="tm-region" data-expand-panel hidden>
 <div id="timeline" class="tm-region__body">
-  <div class="row"><strong id="timeline-title"></strong><a id="back-sessions" class="tm-btn tm-btn--ghost tm-btn--sm" href="#sessions"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m7-7-7 7 7 7"/></svg><span>All sessions</span></a><a id="open-session" class="tm-btn tm-btn--ghost tm-btn--sm" hidden>Open session ↗</a><span id="session-meta" class="row"></span>
+  <div class="row" data-expand-head><strong id="timeline-title"></strong><a id="back-sessions" class="tm-btn tm-btn--ghost tm-btn--sm" href="#sessions"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m7-7-7 7 7 7"/></svg><span>All sessions</span></a><a id="open-session" class="tm-btn tm-btn--ghost tm-btn--sm" hidden>Open session ↗</a><span id="session-meta" class="row"></span>
     <a id="charts" class="tm-btn tm-btn--sm" target="_blank" rel="noopener noreferrer" hidden>Open charts ↗</a>
   </div>
   <div id="session-tags" class="tag-editor row"></div>
@@ -77,8 +77,8 @@
   <div id="timeline-filter"></div><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table tm-table--stack"><thead id="steps-head"></thead><tbody id="steps"></tbody></table></div>
   <p id="timeline-note" role="status"></p>
 </section>
-<aside class="tm-region" id="detail" hidden>
-<div class="tm-region__head"><h2 class="tm-region__title">Details</h2><div class="row" id="detail-badges">
+<aside class="tm-region" id="detail" data-expand-panel hidden>
+<div class="tm-region__head" data-expand-head><h2 class="tm-region__title">Details</h2><div class="row" id="detail-badges">
   <span id="detail-step" class="tm-panel__meta"></span><button id="copy-id" class="tm-btn tm-btn--sm tm-btn--ghost" data-tm-tip="Copy full run ID"></button>
 </div></div>
 <div class="tm-region__body detail-body">
@@ -119,6 +119,7 @@
 </aside>
 </div>
 </main>
+<dialog class="tm-dialog" id="panel-zoom" aria-label="Expanded panel"></dialog>
 <dialog class="tm-dialog" id="account-dialog" aria-labelledby="account-heading">
   <header class="tm-dialog__head"><h2 class="tm-dialog__title" id="account-heading">Set wake account</h2></header>
   <form id="account-form" novalidate>
