@@ -278,6 +278,7 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
 const RUNS_SQL: &str = "SELECT json_object(
     'run_id',r.id,'run_name',r.name,'step',r.step,'session_name',s.name,'session_id',r.session_id,
     'memo_title',r.memo_title,'memo_path',r.memo_path,'memo_sha256',r.memo_sha256,
+    'session_dir',coalesce(nullif(json_extract(r.spec,'$.session.session_dir'),''),nullif(s.session_dir,'')),
     'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),'tags',json(r.tags),
     'node_id',r.compute_node_id,'hostname',n.hostname,'state',r.state,'account_id',r.account_id,'agent',json_extract(r.spec,'$.console.agent'),
     'queue',json_extract(r.spec,'$.queue'),
@@ -306,6 +307,15 @@ fn dashboard_url(name: &str) -> Option<String> {
 }
 
 fn decorate_row(h: &Hub, row: &mut V) {
+    if row.get("session_dir").is_some_and(V::is_null) {
+        if let Some(parent) = row["memo_path"]
+            .as_str()
+            .and_then(|path| std::path::Path::new(path).parent())
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            row["session_dir"] = json!(parent);
+        }
+    }
     if let Some(name) = row["session_name"].as_str().and_then(dashboard_url) {
         row["dashboard_url"] = json!(name);
     }

@@ -40,70 +40,79 @@
 </nav>
 <main class="tm-main tm-main--full">
 <div class="tm-page-head">
-<div class="tm-page-head__text"><h1 class="tm-page-title">Dashboard</h1><span id="time"></span></div>
-<div id="filter" hidden><input type="search" class="tm-input" placeholder="Search…" aria-label="Search" id="search"></div>
+<div class="tm-page-head__text"><div class="tm-eyebrow">Workspace · Operations</div><h1 class="tm-page-title">Dashboard</h1><span id="time"></span></div>
+
 </div>
 <div id="dashboard">
+<div id="dashboard-alert" hidden></div>
+<div id="attention-alert" hidden></div>
 <div class="tm-kpi-strip" id="metrics"></div>
 <section class="tm-region">
-<div class="tm-region__head"><h2 class="tm-region__title">Finished runs · 24 h</h2>
+<div class="tm-region__head"><h2 class="tm-region__title">Run activity</h2></div>
+<div class="tm-panel-grid"><article class="tm-panel">
+<div class="tm-panel__head"><h3 class="tm-panel__title">Finished runs · 24 h</h3>
 <div class="row legend"><span class="good">■ Completed</span><span class="bad">■ Failed or hung</span><span>■ Stopped</span></div></div>
-<div class="tm-region__body"><div id="chart" class="tm-chart" tabindex="0" role="img" aria-label="Finished runs by hour. Use left and right arrow keys to inspect values."></div><div id="chart-readout" class="tm-chart-readout" aria-live="polite"></div><div id="chart-empty" class="tm-state" hidden><div class="tm-state__title">No finished runs</div></div></div>
-</section>
+<div class="tm-panel__body"><div id="chart" class="tm-chart" tabindex="0" role="img" aria-label="Finished runs by hour. Use left and right arrow keys to inspect values."></div><div id="chart-readout" class="tm-chart-readout" aria-live="polite"></div><div id="chart-empty" class="tm-state" hidden><div class="tm-state__title">No finished runs</div></div></div>
+</article><article class="tm-panel"><div class="tm-panel__head"><h3 class="tm-panel__title">Current run states</h3></div><div class="tm-panel__body" id="state-summary"></div></article></div></section>
 <section class="tm-region">
 <div class="tm-region__head"><h2 class="tm-region__title">Running, queued and recent runs</h2><a class="tm-btn tm-btn--ghost tm-btn--sm" href="#runs">All runs<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14m-7-7 7 7-7 7"/></svg></a></div>
-<div class="scroll"><table class="tm-table tm-density-comfortable">
+<div class="tm-table-wrap tm-table-wrap--flush"><table id="recent-runs" class="tm-table tm-table--stack">
 <thead><tr><th>Session</th><th>Run</th><th>ID</th><th>Node</th><th>State</th><th>Start</th><th>Exit</th><th>Memo</th></tr></thead>
 <tbody></tbody></table></div>
 <p id="info"></p>
 </section>
 </div>
 <div id="workspace" hidden>
-<div id="records"><div id="list"></div><p id="empty"></p></div>
-<div id="timeline-list" hidden>
-<div id="timeline">
-  <div class="row"><strong id="timeline-title"></strong><a id="back-sessions" class="tm-btn tm-btn--ghost tm-btn--sm" href="#sessions"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m7-7-7 7 7 7"/></svg><span>All sessions</span></a><span id="session-meta"></span>
+<section id="records" class="tm-region">
+<header class="tm-region__head"><h2 id="records-title" class="tm-region__title"></h2><span id="record-count" class="tm-panel__meta"></span></header>
+<div id="filter" class="tm-toolbar" role="search"><div class="tm-input-group"><span class="tm-affix" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></span><input type="search" class="tm-input" placeholder="Search…" aria-label="Search" id="search"></div><select id="status-filter" class="tm-select" aria-label="Status"></select><select id="tag-filter" class="tm-select" aria-label="Tag"></select></div>
+<div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table tm-table--stack"><thead id="list-head"></thead><tbody id="list"></tbody></table></div><div id="empty" class="tm-state"></div></section>
+<section id="timeline-list" class="tm-region" hidden>
+<div id="timeline" class="tm-region__body">
+  <div class="row"><strong id="timeline-title"></strong><a id="back-sessions" class="tm-btn tm-btn--ghost tm-btn--sm" href="#sessions"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m7-7-7 7 7 7"/></svg><span>All sessions</span></a><a id="open-session" class="tm-btn tm-btn--ghost tm-btn--sm" hidden>Open session ↗</a><span id="session-meta" class="tm-meta-row"></span>
     <a id="charts" class="tm-btn tm-btn--sm" target="_blank" rel="noopener noreferrer" hidden>Open charts ↗</a>
   </div>
   <div id="session-tags" class="tag-editor row"></div>
 </div>
-  <ol id="steps"></ol>
+  <div id="timeline-filter"></div><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table tm-table--stack"><thead><tr><th>Step / run</th><th>Status</th><th>Started</th><th>Memo / events</th></tr></thead><tbody id="steps"></tbody></table></div>
   <p id="timeline-note" role="status"></p>
-</div>
-<aside class="tm-panel" id="detail" hidden>
-<div class="tm-panel__head row"><h2 class="tm-panel__title">Details</h2><div class="row" id="detail-badges">
+</section>
+<aside class="tm-region" id="detail" hidden>
+<div class="tm-region__head"><h2 class="tm-region__title">Details</h2><div class="row" id="detail-badges">
   <span id="detail-step" class="tm-panel__meta"></span><button id="copy-id" class="tm-btn tm-btn--sm tm-btn--ghost" data-tm-tip="Copy full run ID"></button>
 </div></div>
-<div class="tm-panel__body detail-body">
+<div class="tm-region__body detail-body">
   <div id="run-identity">
-    <div class="row identity-heading"><h3 id="detail-name" class="tm-page-title"></h3><div class="row"><span id="detail-exit" class="tm-meta tm-mono"></span><span id="detail-state" class="tm-status tm-status--sm"><span class="tm-mark" aria-hidden="true"></span><span id="detail-state-label"></span></span></div></div>
+    <div class="row identity-heading"><h3 id="detail-name"></h3><div class="row"><span id="detail-exit" class="tm-meta tm-mono"></span><span id="detail-state" class="tm-status tm-status--sm"><span class="tm-mark" aria-hidden="true"></span><span id="detail-state-label"></span></span></div></div>
     <div class="tm-meta-row identity-links"><span id="detail-session"></span><a id="detail-charts" target="_blank" rel="noopener noreferrer" hidden>Machina Visualis ↗</a></div>
     <div id="run-tags" class="tag-editor row"></div>
   </div>
   <div id="detail-alerts" class="detail-alerts" hidden></div>
-  <div id="memo-actions" class="tm-group" hidden>
-    <div class="tm-group__head row">
+  <div id="memo-actions" hidden>
+    <hr class="tm-divider">
+    <div class="row">
       <div class="row"><span class="tm-label">Memo</span><span id="memo-sha" class="tm-meta tm-mono"></span></div>
       <div class="row">
         <button id="preview-memo" class="tm-btn tm-btn--sm tm-btn--primary" disabled>Preview memo</button>
         <button id="download-memo" class="tm-btn tm-btn--sm tm-btn--ghost" disabled>Download</button>
       </div>
     </div>
-    <div class="tm-record__body">
+    <div>
     <p id="memo-title"></p>
     <div class="row memo-path"><span id="memo-path" class="tm-mono tm-meta tm-truncate" tabindex="0" data-tm-tip-overflow></span><button id="copy-path" class="tm-btn tm-btn--sm tm-btn--ghost">Copy</button></div>
     <small id="memo-status" class="tm-meta" role="status"></small>
     </div>
   </div>
   <dl id="run-metadata" class="metadata-grid"></dl>
-  <div id="run-command" hidden>
+  <div id="run-workdir" hidden><hr class="tm-divider"><div class="row"><span class="tm-field__label">WORKDIR</span><button id="copy-workdir" class="tm-btn tm-btn--ghost tm-btn--sm">Copy</button></div><code id="workdir-text" class="tm-mono"></code></div>
+  <div id="run-command" hidden><hr class="tm-divider">
     <div class="row"><span class="tm-label">Command</span>
       <button id="copy-command" class="tm-btn tm-btn--ghost tm-btn--sm" aria-live="polite" disabled>Copy</button>
     </div>
-    <code id="command-text" class="tm-code"></code>
+    <code id="command-text" class="tm-mono"></code>
   </div>
   <dl id="general-fields"></dl>
-  <details id="identifiers" class="tm-collapsible"><summary><span class="tm-collapsible__title">Full identifiers &amp; technical metadata</span></summary><div class="tm-collapsible__body"><dl></dl><div id="step-events" hidden></div></div></details>
+  <div class="tm-accordion" id="identifiers-container"><details id="identifiers"><summary>Full identifiers &amp; technical metadata</summary><div class="tm-accordion__body"><dl></dl><div id="step-events" hidden></div></div></details></div>
   <div id="actions" class="row"></div>
   <p role="status" id="message"></p>
 </div>

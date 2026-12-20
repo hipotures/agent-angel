@@ -128,6 +128,7 @@ pub struct RunStatus {
     pub step: u64,
     pub memo_title: Option<String>,
     pub memo_path: Option<String>,
+    pub session_dir: Option<String>,
     pub memo_sha256: Option<String>,
     #[serde(default)]
     pub is_test: bool,

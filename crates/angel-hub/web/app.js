@@ -103,6 +103,9 @@ function setText(el, value) {
 function setStatus(state, message) {
   if ($('#status').className !== state) $('#status').className = state;
   setText($('#status'), message);
+  const alert=$('#dashboard-alert');
+  alert.hidden=state!=='error';
+  if (!alert.hidden) alert.replaceChildren(alertBox(message,'Refresh to retry the connection.','warning').box);
 }
 const labels = {dashboard:'Dashboard',sessions:'Sessions',nodes:'Nodes',runs:'Runs',wakes:'Wakes'};
 const keyOf = row => row.id ?? row.run_id;
@@ -115,7 +118,7 @@ const tone = state => state==='RUNNING' ? 'running'
   : ['ACTIVE','APPROVED','DONE','ACKED'].includes(state) ? 'good' : 'wait';
 
 function recent(runs) {
-  const body = $('tbody');
+  const body = $('#recent-runs tbody');
   // The Hub returns newest submissions first. Keep every running job visible
   // and show waiting jobs in acceptance order, even for same-second batches.
   const running = runs.filter(run=>run.state==='RUNNING');
@@ -130,7 +133,9 @@ function recent(runs) {
       else if (key==='memo_title') dashboardMemo(cell,run.memo_title);
       else if (key==='run_name') setText(cell,stepName(run)+(run.is_test?' · TEST':''));
       else setText(cell,display(run,key));
-      const cls = key==='state' ? tone(run.state) : '';
+      if (key==='state') cell.replaceChildren(element('span',run.state,badgeClass(run.state)));
+      cell.dataset.label=$('#recent-runs thead tr').cells[j].textContent;
+      const cls = key==='session_name'?'tm-cell-primary':['run_id','started_at'].includes(key) ? 'tm-mono' : '';
       if (cell.className!==cls) cell.className=cls;
     });
   });
@@ -402,7 +407,7 @@ let detailRun;
 setInterval(()=>{if (detailRun && !detailRun.finished_at) setText($('#duration-value'),duration(detailRun));},1000);
 function field(label,value) {
   const box=element('div','');
-  box.append(element('dt',label,'tm-label'),element('dd',value,'tm-mono'));
+  box.append(element('dt',label,'tm-field__label'),element('dd',value,['Started','Finished'].includes(label)?'tm-mono':''));
   return box;
 }
 function badgeClass(state) {
@@ -455,6 +460,13 @@ function showDetails(record) {
   detailRun=run;
   memoActions(run);
   showCommand(run?.run_id);
+  $('#run-workdir').hidden=!run;
+  if (run) {
+    const workdir=run.session_dir || '—';
+    setText($('#workdir-text'),workdir);
+    $('#copy-workdir').disabled=!run.session_dir;
+    $('#copy-workdir').onclick=()=>copyValue($('#copy-workdir'),run.session_dir);
+  }
   renderTags($('#run-tags'),run || wake);
   if (!record) return;
   const identity=run || wake;
@@ -504,7 +516,7 @@ function showDetails(record) {
   } else {
     const keys=wake ? ['hostname','account_id','created_at','memo_title'] : Object.keys(columns.nodes);
     $('#general-fields').replaceChildren(...keys.flatMap(key=>[
-      element('dt',columns[view][key] || key,'tm-label'),element('dd',key==='account_id'?accountLabel(record):key==='id'?record.id:display(record,key))
+      element('dt',columns[view][key] || key,'tm-field__label'),element('dd',key==='account_id'?accountLabel(record):key==='id'?record.id:display(record,key),key==='id'||key.endsWith('_at')?'tm-mono':'')
     ]));
   }
   const ids=$('#identifiers');
@@ -513,7 +525,7 @@ function showDetails(record) {
     if (!wake && record.wake_id!==w.id) raw.push(['wake_id',w.id]);
     if (w.account_id && w.account_id!==record.account_id) raw.push(['wake_account_id',w.account_id]);
   }
-  ids.hidden=!identity;
+  $('#identifiers-container').hidden=!identity;
   const idSignature=JSON.stringify(raw);
   if (ids.dataset.record!==keyOf(record)) {
     ids.dataset.record=keyOf(record);ids.open=false;detail.scrollTop=0;
@@ -521,7 +533,7 @@ function showDetails(record) {
   if (ids.dataset.signature!==idSignature) {
     ids.dataset.signature=idSignature;
     ids.querySelector('dl').replaceChildren(...raw.flatMap(([k,v])=>[
-      element('dt',k==='id' && wake?'Wake ID':k.replaceAll('_',' '),'tm-label'),element('dd',v)
+      element('dt',k==='id' && wake?'Wake ID':k.replaceAll('_',' '),'tm-label'),element('dd',v,'tm-mono')
     ]));
   }
   const actions=$('#actions');
@@ -591,7 +603,8 @@ async function approve() {
   } finally { approvalPending=false; }
 }
 function detailsButton(id,label='',target='detail') {
-  const button = element('button',label,'card-select');
+  const button = element('button',label,'tm-btn tm-btn--ghost tm-btn--sm');
+  button.dataset.recordSelect='';
   button.setAttribute('aria-controls',target);
   button.onclick = () => {
     if (target==='detail' && view==='sessions' && !sessionName) {
@@ -614,79 +627,94 @@ function markSelected(card,id=selected) {
   const active=String(card.dataset.id===id);
   if (card.getAttribute('aria-current')===active) return;
   card.setAttribute('aria-current',active);
-  card.querySelector('.card-select').setAttribute('aria-pressed',active);
+  card.setAttribute('aria-selected',active);
+  card.querySelector('[data-record-select]').setAttribute('aria-pressed',active);
 }
-function makeCard(id) {
-  const card = element('article','','tm-panel');
-  card.dataset.id = id;
-  const head = element('div','','tm-panel__head');
-  const tags = element('div','','row');
-  if (view==='runs') tags.append(element('span','','tm-badge card-wake'));
-  tags.append(element('span','','tm-badge card-state'));
-  const heading=element('h2','','tm-panel__title');
-  heading.append(detailsButton(id,'',view==='sessions'?'timeline-list':'detail'));
-  head.append(heading,tags);
-  const body = element('div','','tm-panel__body');
-  const summary=element('p','');
-  const title=element('p','','memo');
-  title.hidden=view==='nodes';
-  body.append(summary,title,element('div','','row card-tags'));
-  if (view==='runs' || view==='wakes') {
-    body.append(element('span','','session-link'));
+const recordState = row => row.activity ?? row.state ?? row.status;
+function filterOptions(rows) {
+  for (const [id,label,values] of [
+    ['status-filter','All statuses',rows.map(recordState)],
+    ['tag-filter','All tags',rows.flatMap(tagsOf)]
+  ]) {
+    const select=document.getElementById(id);
+    const previous=select.value;
+    const options=['',...new Set(values.filter(Boolean).sort())];
+    if (previous && !options.includes(previous)) options.push(previous);
+    if (JSON.stringify(options)!==JSON.stringify(Array.from(select.options,o=>o.value))) {
+      select.replaceChildren(...options.map(value=>new Option(value || label,value)));
+      select.value=previous;
+    }
   }
-  card.append(head,body);
-  return card;
+}
+function filterRecord(record) {
+  return (!$('#status-filter').value || recordState(record)===$('#status-filter').value)
+    && (!$('#tag-filter').value || tagsOf(record).includes($('#tag-filter').value));
+}
+function tableHead(target,labels) {
+  const row=element('tr','');
+  row.append(...labels.map(label=>element('th',label)));
+  target.replaceChildren(row);
+}
+function rowCell(row,value,cls='') {
+  const cell=element('td','',cls);
+  if (value instanceof Node) cell.append(value);
+  else cell.textContent=value ?? '—';
+  row.append(cell);
+  return cell;
 }
 function drawList() {
   if (view==='dashboard') return;
   if (sessionName) {drawTimeline();return;}
-  const query = $('#search').value.toLowerCase().trim();
-  const matches = (row,fields) => tagMatches(row,query) ?? (tagsOf(row).join(' ').includes(query) || Object.keys(fields).some(k=>String(row[k]??'').toLowerCase().includes(query)));
-  const matchingSessions = view==='sessions' && query
+  const query=$('#search').value.toLowerCase().trim();
+  const matches=(row,fields)=>tagMatches(row,query) ?? (tagsOf(row).join(' ').includes(query) || Object.keys(fields).some(k=>String(row[k]??'').toLowerCase().includes(query)));
+  const all=snapshot?.[view] ?? [];
+  filterOptions(all);
+  const matchingSessions=view==='sessions' && query
     ? new Set(snapshot?.runs.filter(run=>matches(run,columns.runs)).map(run=>run.session_id)) : null;
-  const records = (snapshot?.[view] ?? []).filter(row=>!query || matches(row,columns[view]) || matchingSessions?.has(row.id));
-  const list = $('#list');
-  const existing = new Map(Array.from(list.children,card=>[card.dataset.id,card]));
-  const current = records.find(r=>keyOf(r)===selected) ?? records[0];
+  const records=all.filter(row=>filterRecord(row) && (!query || matches(row,columns[view]) || matchingSessions?.has(row.id)));
+  const current=records.find(r=>keyOf(r)===selected) ?? records[0];
   if (selected!==(current && keyOf(current))) setText($('#message'),'');
-  selected = current && keyOf(current);
-  records.forEach((record,i)=>{
-    const id = keyOf(record);
-    const card = existing.get(id) ?? makeCard(id);
-    existing.delete(id);
-    if (list.children[i]!==card) list.insertBefore(card,list.children[i] ?? null);
-    const state = record.activity ?? record.state ?? record.status;
-    card.dataset.state=state;
-    const tags=card.querySelector('.card-tags');
-    tags.replaceChildren(...tagsOf(record).map(tagChip));
-    if (view==='runs' && record.started_at) tags.append(element('span',duration(record),'stamp duration'));
-    const wakeBadge=card.querySelector('.card-wake');
-    if (wakeBadge) {wakeBadge.hidden=!record.wake_state || record.wake_state==='ACKED';wakeBadge.className=badgeClass(record.wake_state)+' card-wake';setText(wakeBadge,record.wake_state||'');}
-    const badge = card.querySelector('.card-state');
-    const cls = badgeClass(state)+' card-state';
-    if (badge.className!==cls) badge.className = cls;
-    setText(badge,state);
-    const heading=card.querySelector('.card-select');
-    const summary=card.querySelector('p');
-    if (view!=='nodes') setText(card.querySelector('.memo'),record.memo_title || '—');
-    if (view==='sessions') {
-      card.dataset.name=record.name;
-      setText(heading,record.display_name || record.name);
-      heading.dataset.tmTip=record.name;
-      setText(summary,[record.hostname,record.queue && 'Queue '+record.queue,record.run_count+(record.run_count===1?' run':' runs')].filter(Boolean).join(' · '));
-    } else if (view==='nodes') {
-      setText(heading,record.hostname);
-      setText(summary,'Last seen · '+date(record.last_seen_at));
-    } else {
-      sessionLink(card.querySelector('.session-link'),record.session_name,record);
-      setText(heading,stepName(record)+' · '+short(record.run_id));
-      setText(summary,view==='runs' ? [record.hostname,record.queue && "Queue "+record.queue,date(record.started_at),record.fail_reason,record.stop_reason].filter(Boolean).join(' · ') :
-        [record.hostname,accountLabel(record),record.last_error || record.event_type,'Attempts: '+record.attempts].filter(Boolean).join(' · '));
+  selected=current && keyOf(current);
+  const headers={sessions:['Session','Node','Status','Runs','Tags'],nodes:['Node','Status','Last seen'],runs:['Run / session','Node','Status','Started','Tags'],wakes:['Run / session','Status','Event','Attempts','Tags']};
+  tableHead($('#list-head'),headers[view]);
+  const list=$('#list');
+  const focused=document.activeElement?.closest('#list tr')?.dataset.id;
+  list.replaceChildren(...records.map(record=>{
+    const id=keyOf(record), row=element('tr','');
+    row.dataset.id=id;
+    const name=view==='sessions'?record.display_name || record.name:view==='nodes'?record.hostname:stepName(record);
+    const primary=rowCell(row,detailsButton(id,name,view==='sessions'?'timeline-list':'detail'),'tm-cell-primary');
+    primary.firstChild.dataset.tmTip=[record.name || record.run_id || id,record.memo_title,record.fail_reason,record.stop_reason].filter(Boolean).join(' · ');
+    if (view==='runs' || view==='wakes') {
+      const session=element('span','','tm-table__secondary session-link');
+      sessionLink(session,record.session_name,record);
+      session.append(' · ',element('span',short(record.run_id),'tm-mono'));
+      primary.append(session);
     }
-    markSelected(card);
-  });
-  for (const card of existing.values()) card.remove();
-  setText($('#empty'),view==='sessions' && !sessionsAvailable ? 'Update Angel Hub to view sessions.' : records.length ? '' : !snapshot ? 'No data' : query ? 'No matching records' : 'No records yet');
+    if (view==='sessions' || view==='runs') {
+      const node=rowCell(row,record.hostname);
+      if (record.queue) node.append(element('span',record.queue,'tm-table__secondary'));
+    }
+    const state=recordState(record);
+    const stateCell=rowCell(row,element('span',state,badgeClass(state)));
+    if (view==='runs' && record.wake_state && record.wake_state!=='ACKED') stateCell.append(element('span',record.wake_state,badgeClass(record.wake_state)));
+    if (view==='nodes') rowCell(row,date(record.last_seen_at),'tm-mono');
+    if (view==='sessions') rowCell(row,record.run_count,'tm-num');
+    if (view==='runs') rowCell(row,date(record.started_at),'tm-mono');
+    if (view==='wakes') {rowCell(row,record.last_error || record.event_type);rowCell(row,record.attempts,'tm-num');}
+    if (view!=='nodes') {
+      const tags=rowCell(row,'');
+      tags.append(...tagsOf(record).map(tagChip));
+    }
+    Array.from(row.cells).forEach((cell,i)=>cell.dataset.label=headers[view][i]);
+    row.onclick=event=>{if (!event.target.closest('button,a')) primary.firstChild.click();};
+    markSelected(row);
+    return row;
+  }));
+  if (focused) Array.from(list.rows).find(row=>row.dataset.id===focused)?.querySelector('button').focus({preventScroll:true});
+  setText($('#records-title'),labels[view]);
+  setText($('#record-count'),records.length+' of '+all.length);
+  setText($('#empty'),view==='sessions' && !sessionsAvailable?'Update Angel Hub to view sessions.':records.length?'':!snapshot?'No data':'No matching records');
   if (view==='sessions') {
     showDetails(null);
     selectTimeline(current?.name || '');
@@ -701,6 +729,9 @@ function selectTimeline(name) {
   back.hidden=!sessionName;
   back.href='#'+(timelineOrigin?.view ?? 'sessions');
   setText(back.querySelector('span'),timelineOrigin ? labels[timelineOrigin.view] : 'All sessions');
+  const open=$('#open-session');
+  open.hidden=!!sessionName || !name;
+  open.href='#sessions/'+encodeURIComponent(name);
   $('#timeline-title').hidden=!!sessionName;
   setText($('#timeline-title'),name);
   if (name!==timelineName) {
@@ -795,12 +826,17 @@ function drawTimeline() {
   const activity=sessionData.activity || status;
   const meta=$('#session-meta');
   const suffix=[sessionData.queue && 'Queue '+sessionData.queue,runs.length+(runs.length===1?' run':' runs')].filter(Boolean).join(' · ');
-  meta.replaceChildren(hostname+' · ',element('span',activity,tone(activity)),' · '+suffix);
+  const plate=element('span','','tm-status tm-status--sm');
+  const mark=element('span','','tm-mark');
+  mark.dataset.state=markState(activity);
+  plate.append(mark,activity);
+  meta.replaceChildren(element('span',hostname+' · '+suffix),plate);
   const charts=$('#charts');
   charts.hidden=!dashboard_url;
   if (dashboard_url) charts.href=dashboard_url;
   const query=sessionName ? $('#search').value.trim().toLowerCase() : '';
   const list=$('#steps');
+  if (sessionName) filterOptions(runs);
   const previous = new Map(Array.from(list.children,li=>[li.dataset.id,li]));
   const grouped=new Map();
   for (const event of events) {
@@ -817,6 +853,7 @@ function drawTimeline() {
     const history=grouped.get(run.run_id) ?? [];
     const words=[run.session_name,run.run_name,run.hostname,run.memo_title,run.state,run.run_id,run.queue,run.stop_reason,run.account_name,run.account_id,
       ...tagsOf(run),...history.flatMap(e=>[e.kind,e.code,e.summary,e.state,e.cause])];
+    if (sessionName && !filterRecord(run)) continue;
     if (query && !(tagMatches(run,query) ?? words.join(' ').toLowerCase().includes(query))) continue;
     if (!current || run.run_id===preferred) current=run;
     const old=previous.get(run.run_id);
@@ -824,29 +861,20 @@ function drawTimeline() {
     const signature=JSON.stringify([run,zonePicker.value]);
     let item=old;
     if (!old || stepContent.get(old)!==signature) {
-      item=element('li','','tm-panel');
+      item=element('tr','');
       item.dataset.id=run.run_id;
       item.dataset.state=run.state;
-      const heading=element('div','','tm-panel__head');
-      const label=stepName(run);
-      const step='#'+run.step;
-      const title=element('h2','','tm-panel__title');
-      const name=[step,run.queue && 'Queue '+run.queue,label===step?null:label,short(run.run_id)].filter(Boolean).join(' · ');
-      title.append(detailsButton(run.run_id,name));
-      const badges=element('div','','row');
-      if (run.wake_state && run.wake_state!=='ACKED') badges.append(element('span',run.wake_state,badgeClass(run.wake_state)));
-      badges.append(element('span',run.state,badgeClass(run.state)));
-      heading.append(title,badges);
-      const body=element('div','','tm-panel__body');
-      const summary=element('div','','step-summary');
-      summary.append(element('p',run.memo_title || 'No memo title','memo'),element('span','','event-count'));
-      body.append(element('div',[date(run.started_at || run.created_at),run.finished_at && '→ '+date(run.finished_at)].filter(Boolean).join(' '),'stamp'),summary);
-      const tags=element('div','','row card-tags');
-      tags.append(...tagsOf(run).map(tagChip),element('span',duration(run),'stamp duration'));
-      body.append(tags);
-      if (run.stop_reason) body.append(element('p','Stop requested · '+run.stop_reason));
-      if (run.fail_reason) body.append(element('p',run.fail_reason,'bad'));
-      item.append(heading,body);
+      const title=rowCell(item,detailsButton(run.run_id,'#'+run.step+' · '+stepName(run)),'tm-cell-primary');
+      title.append(element('span',short(run.run_id),'tm-table__secondary tm-mono'));
+      const state=rowCell(item,element('span',run.state,badgeClass(run.state)));
+      if (run.wake_state && run.wake_state!=='ACKED') state.append(element('span',run.wake_state,badgeClass(run.wake_state)));
+      rowCell(item,date(run.started_at || run.created_at),'tm-mono');
+      const memo=rowCell(item,run.memo_title || '—');
+      memo.append(element('span','','tm-table__secondary event-count'));
+      if (run.stop_reason || run.fail_reason) memo.append(element('span',run.stop_reason || run.fail_reason,'tm-table__secondary'));
+      memo.append(...tagsOf(run).map(tagChip));
+      Array.from(item.cells).forEach((cell,i)=>cell.dataset.label=['Step / run','Status','Started','Memo / events'][i]);
+      item.onclick=event=>{if (!event.target.closest('button,a')) title.firstChild.click();};
       stepContent.set(item,signature);
       if (old) old.replaceWith(item);
     }
@@ -919,6 +947,10 @@ function navigate() {
   }
   $('#dashboard').hidden = view!=='dashboard';
   $('#filter').hidden = view==='dashboard';
+  if (sessionName) $('#timeline-filter').append($('#filter'));
+  else $('#records-title').parentElement.after($('#filter'));
+  $('#status-filter').value='';
+  $('#tag-filter').value='';
   $('#workspace').hidden = view==='dashboard';
   window.scrollTo(0,0);
   if (sessionName) selectTimeline(sessionName);
@@ -992,11 +1024,25 @@ function draw({nodes,runs,wakes},previous) {
     return;
   }
   const now = Math.floor(Date.now()/1000)+1;
+  const pending=wakes.filter(w=>w.state!=='ACKED').length;
+  const attention=$('#attention-alert');
+  attention.hidden=!pending;
+  const attentionMessage=pending+' unacknowledged wake'+(pending===1?'':'s');
+  if (pending && attention.dataset.message!==attentionMessage) {
+    const {box,content}=alertBox('Wakes require attention',attentionMessage,'warning');
+    const link=element('a','Open wakes','tm-btn tm-btn--ghost tm-btn--sm');
+    link.href='#wakes';
+    content.append(link);
+    attention.replaceChildren(box);
+    attention.dataset.message=attentionMessage;
+  }
   const metrics = [
     ['Approved nodes',nodes.filter(n=>n.status==='APPROVED').length+' / '+nodes.length,'good'],
     ['Running',runs.filter(r=>r.state==='RUNNING').length,'running'],
+    ['Queued',runs.filter(r=>r.state==='QUEUED').length,'wait'],
+    ['Completed · 24 h',runs.filter(r=>r.state==='DONE' && r.finished_at>=now-86400).length,'good'],
     ['Failed or hung · 24 h',runs.filter(r=>['FAILED','HUNG'].includes(r.state) && r.finished_at>=now-86400).length,'bad'],
-    ['Unacknowledged wakes',wakes.filter(w=>w.state!=='ACKED').length,'wait']
+    ['Unacknowledged wakes',pending,'wait']
   ];
   metrics.forEach(([label,value,color],i)=>{
     let box = $('#metrics').children[i];
@@ -1006,10 +1052,22 @@ function draw({nodes,runs,wakes},previous) {
       $('#metrics').append(box);
     }
     const field = box.lastChild;
-    const cls = 'tm-kpi__value '+(value?color:'');
+    const cls = 'tm-kpi__value '+(value && color!=='good'?color:'');
     if (field.className !== cls) field.className = cls;
     setText(field,value);
   });
+  const summary=$('#state-summary');
+  const table=element('table','','tm-table');
+  const body=element('tbody','');
+  for (const state of [...new Set(runs.map(run=>run.state))]) {
+    const row=element('tr','');
+    rowCell(row,element('span',state,badgeClass(state)));
+    rowCell(row,runs.filter(run=>run.state===state).length,'tm-num');
+    body.append(row);
+  }
+  table.append(body);
+  summary.replaceChildren(table);
+  if (!runs.length) summary.append(element('p','No runs yet','tm-meta'));
   drawChart(runs,now);
   if (!previous || previous.runs !== runs) recent(runs);
 }
@@ -1057,6 +1115,8 @@ $('#back-sessions').onclick=event=>{
 window.addEventListener('hashchange', navigate);
 $('#refresh').onclick = refresh;
 $('#search').oninput = drawList;
+$('#status-filter').onchange = drawList;
+$('#tag-filter').onchange = drawList;
 const themes = $('#themes');
 function setTheme(theme) {
   if (document.documentElement.dataset.tmTheme===theme) return;

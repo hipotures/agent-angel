@@ -525,6 +525,14 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     assert_eq!(data["memo_title"], next.memo_title);
     assert_eq!(data["runs"][0]["memo_title"], spec.memo_title);
     assert_eq!(data["runs"][0]["memo_sha256"], spec.memo_sha256);
+    assert_eq!(
+        data["runs"][0]["session_dir"],
+        json!(spec.session.session_dir)
+    );
+    assert_eq!(
+        data["runs"][1]["session_dir"],
+        json!(next.session.session_dir)
+    );
     assert_eq!(data["dashboard_url"], "https://charts.example/s/f3-search");
     for kind in ["ALERT", "WAKE"] {
         assert!(
@@ -796,6 +804,27 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     control(waking, "dismiss", json!({}))
         .await?
         .error_for_status()?;
+    // Older runs may only have their memo path available.
+    let legacy =
+        sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(&db))
+            .await?;
+    sqlx::query("UPDATE sessions SET session_dir=NULL WHERE id=?")
+        .bind(first["session_id"].as_str())
+        .execute(&legacy)
+        .await?;
+    sqlx::query("UPDATE runs SET spec=json_remove(spec,'$.session.session_dir'),memo_path='/legacy/memo.md' WHERE id=?")
+        .bind(spec.id.to_string())
+        .execute(&legacy)
+        .await?;
+    let legacy_status = client
+        .get(format!("{api}/runs/{}", spec.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(legacy_status["session_dir"], "/legacy");
+    legacy.close().await;
     drop(p);
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
