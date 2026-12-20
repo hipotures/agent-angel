@@ -1,13 +1,72 @@
 use super::err;
 use angel_core::*;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 pub struct SystemdBwrapDriver;
-#[async_trait::async_trait]
-impl SandboxDriver for SystemdBwrapDriver {
-    fn wrap(&self, cmd: CommandSpec, p: &SandboxPolicy) -> Result<CommandSpec> {
+
+// The MV installer writes an absolute, unquoted MV_SPOOL into its private
+// service environment. Read only that setting; never source the file or
+// propagate the source's authentication token into a workload.
+fn mv_spool(home: &Path) -> Result<Option<PathBuf>> {
+    let config = home.join(".config/machina-visualis/source.env");
+    let content = match fs::read_to_string(&config) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(err(format!("MV source configuration: {e}"))),
+    };
+    let mut values = content
+        .lines()
+        .filter_map(|line| line.strip_prefix("MV_SPOOL="));
+    let value = values
+        .next()
+        .ok_or(Error::Invalid("missing MV_SPOOL in source.env"))?;
+    let path = PathBuf::from(value);
+    if values.next().is_some() || !path.is_absolute() || value.chars().any(char::is_control) {
+        return Err(Error::Invalid("MV_SPOOL must be one absolute path"));
+    }
+    let canonical = path
+        .canonicalize()
+        .map_err(|e| err(format!("MV_SPOOL: {e}")))?;
+    if canonical != path
+        || !canonical.is_dir()
+        || home.starts_with(&canonical)
+        || ["/tmp", "/var/tmp"]
+            .iter()
+            .any(|d| Path::new(d).starts_with(&canonical))
+        || [
+            ".ssh",
+            ".config",
+            ".claude",
+            ".codex",
+            ".gemini",
+            ".gnupg",
+            ".local/state/agent-angel",
+            ".local/bin",
+        ]
+        .iter()
+        .any(|d| canonical.starts_with(home.join(d)) || home.join(d).starts_with(&canonical))
+        || [
+            "/etc", "/proc", "/dev", "/sys", "/usr", "/run", "/lib", "/lib64", "/bin", "/boot",
+        ]
+        .iter()
+        .any(|d| canonical.starts_with(d) || Path::new(d).starts_with(&canonical))
+    {
+        return Err(Error::Invalid("unsafe MV_SPOOL directory"));
+    }
+    Ok(Some(canonical))
+}
+
+impl SystemdBwrapDriver {
+    fn wrap_for_home(
+        &self,
+        cmd: CommandSpec,
+        p: &SandboxPolicy,
+        home: &Path,
+    ) -> Result<CommandSpec> {
         p.validate()?;
         let dir = cmd.cwd.canonicalize().map_err(err)?;
-        let home = std::env::home_dir().ok_or(Error::Invalid("home"))?;
         if dir != cmd.cwd
             || home.starts_with(&dir)
             || [
@@ -106,6 +165,22 @@ impl SandboxDriver for SystemdBwrapDriver {
         for (k, v) in cmd.env {
             argv.extend(["--setenv".into(), k, v]);
         }
+        // Trusted CPU/GPU experiment profiles may publish directly into the
+        // installed MV source. The strict untrusted profile retains its own
+        // session-only writable filesystem.
+        if p.seccomp == "none"
+            && let Some(spool) = mv_spool(home)?
+        {
+            let path = spool
+                .to_str()
+                .ok_or(Error::Invalid("MV_SPOOL path"))?
+                .to_owned();
+            argv.extend(["--setenv".into(), "MV_SPOOL".into(), path.clone()]);
+            // A spool already inside the session is visible via its bind.
+            if !spool.starts_with(&dir) {
+                argv.extend(["--bind".into(), path.clone(), path]);
+            }
+        }
         let path = dir.display().to_string();
         argv.extend([
             "--bind".into(),
@@ -131,6 +206,15 @@ impl SandboxDriver for SystemdBwrapDriver {
             env: Environment::new(),
         })
     }
+}
+
+#[async_trait::async_trait]
+impl SandboxDriver for SystemdBwrapDriver {
+    fn wrap(&self, cmd: CommandSpec, p: &SandboxPolicy) -> Result<CommandSpec> {
+        let home = std::env::home_dir().ok_or(Error::Invalid("home"))?;
+        self.wrap_for_home(cmd, p, &home)
+    }
+
     async fn verify_self_test(&self, p: &SandboxPolicy) -> Result<Vec<SandboxTestResult>> {
         let cwd = std::env::temp_dir().join(RunId::random().to_string());
         fs::create_dir(&cwd).map_err(err)?;
@@ -158,6 +242,12 @@ impl SandboxDriver for SystemdBwrapDriver {
                 format!("test {} -e /dev/nvidiactl", if p.gpu { "" } else { "!" }),
             ),
         ];
+        if p.seccomp == "none" && mv_spool(&home)?.is_some() {
+            tests.push((
+                "mv-spool",
+                "test -n \"$MV_SPOOL\" && test -d \"$MV_SPOOL\" && test -w \"$MV_SPOOL\" && test -z \"${MV_SOURCE_TOKEN+x}\"".into(),
+            ));
+        }
         if !p.network {
             tests.push((
                 "network",
@@ -191,5 +281,159 @@ impl SandboxDriver for SystemdBwrapDriver {
         }
         fs::remove_dir_all(cwd).map_err(err)?;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture {
+        root: PathBuf,
+        home: PathBuf,
+        session: PathBuf,
+        spool: PathBuf,
+        config: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(RunId::random().to_string());
+            let home = root.join("home");
+            let session = root.join("session");
+            let spool = home.join(".local/share/machina-visualis/spool");
+            let config = home.join(".config/machina-visualis/source.env");
+            for path in [&session, &spool, config.parent().unwrap()] {
+                fs::create_dir_all(path).unwrap();
+            }
+            fs::write(
+                &config,
+                format!(
+                    "MV_SPOOL={}\nMV_SOURCE_TOKEN=test-private-token\n",
+                    spool.display()
+                ),
+            )
+            .unwrap();
+            Self {
+                root,
+                home,
+                session,
+                spool,
+                config,
+            }
+        }
+
+        fn command(&self, seccomp: &str) -> Result<CommandSpec> {
+            SystemdBwrapDriver.wrap_for_home(
+                CommandSpec {
+                    run_id: RunId::random(),
+                    argv: vec!["true".into()],
+                    env: Environment::new(),
+                    cwd: self.session.clone(),
+                },
+                &SandboxPolicy {
+                    gpu: false,
+                    network: false,
+                    memory_max_bytes: 1024 * 1024 * 1024,
+                    cpu_quota_pct: 100,
+                    tasks_max: 64,
+                    rlimit_as: None,
+                    rlimit_fsize: 1024 * 1024,
+                    rlimit_nofile: 128,
+                    seccomp: seccomp.into(),
+                    timeout_secs: None,
+                    progress: None,
+                },
+                &self.home,
+            )
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.root).unwrap();
+        }
+    }
+
+    #[test]
+    fn mv_spool_bind_is_limited_to_trusted_workloads() {
+        let f = Fixture::new();
+        let path = f.spool.to_str().unwrap();
+        let argv = f.command("none").unwrap().argv;
+        assert!(argv.windows(3).any(|w| w == ["--bind", path, path]));
+        assert!(argv.windows(3).any(|w| w == ["--setenv", "MV_SPOOL", path]));
+        assert!(
+            !argv
+                .iter()
+                .any(|v| v.contains("test-private-token") || v == f.config.to_str().unwrap())
+        );
+        let argv = f.command("strict-cpu").unwrap().argv;
+        assert!(!argv.iter().any(|v| v == "MV_SPOOL" || v == path));
+        fs::remove_file(&f.config).unwrap();
+        assert!(
+            !f.command("none")
+                .unwrap()
+                .argv
+                .iter()
+                .any(|v| v == "MV_SPOOL")
+        );
+    }
+
+    #[test]
+    fn mv_spool_rejects_sensitive_and_ambiguous_paths() {
+        let f = Fixture::new();
+        for path in [&f.home, f.config.parent().unwrap(), Path::new("/tmp")] {
+            fs::write(&f.config, format!("MV_SPOOL={}\n", path.display())).unwrap();
+            assert!(f.command("none").is_err());
+        }
+        fs::write(
+            &f.config,
+            format!("MV_SPOOL={0}\nMV_SPOOL={0}\n", f.spool.display()),
+        )
+        .unwrap();
+        assert!(f.command("none").is_err());
+        let link = f.home.join("spool-link");
+        std::os::unix::fs::symlink(&f.spool, &link).unwrap();
+        fs::write(&f.config, format!("MV_SPOOL={}\n", link.display())).unwrap();
+        assert!(f.command("none").is_err());
+    }
+
+    #[test]
+    #[ignore = "requires bubblewrap and user namespaces on the local Linux host"]
+    fn mv_spool_live_bind() {
+        let f = Fixture::new();
+        for seccomp in ["none", "strict-cpu"] {
+            let cmd = f.command(seccomp).unwrap();
+            let start = cmd.argv.iter().position(|v| v == "bwrap").unwrap();
+            let end = cmd.argv.iter().position(|v| v == "--").unwrap();
+            // Exercise the generated bwrap arguments, independently of the
+            // systemd scope and the CLI's resource-limit shim.
+            let script = if seccomp == "none" {
+                "test -z \"${MV_SOURCE_TOKEN+x}\" && test ! -e \"$1\" && mkdir \"$MV_SPOOL/test-experiment\" && printf sample > \"$MV_SPOOL/test-experiment/pending.json\""
+            } else {
+                "test -z \"${MV_SPOOL+x}\" && test ! -e \"$1\" && test ! -e \"$2\""
+            };
+            let output = std::process::Command::new(&cmd.argv[start])
+                .args(&cmd.argv[start + 1..=end])
+                .args([
+                    "sh",
+                    "-c",
+                    script,
+                    "sh",
+                    f.config.to_str().unwrap(),
+                    f.spool.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(f.spool.join("test-experiment/pending.json")).unwrap(),
+            "sample"
+        );
     }
 }

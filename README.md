@@ -444,6 +444,19 @@ The collector confirms progress by updating `.a2/heartbeat`. With networking
 enabled, set `kind="http"` and `url` to track changes in the JSON `heartbeat`
 field. The mv-source `/health` endpoint reports telemetry availability only.
 
+### Machina Visualis telemetry
+
+On a node with Machina Visualis installed, a2 reads `MV_SPOOL` from
+`~/.config/machina-visualis/source.env`. Trusted CPU/GPU workloads receive
+that absolute path in `MV_SPOOL` and a writable bind of the spool at the same
+path inside bwrap. The installed mv-source can collect measurements as soon
+as the runner publishes them, including with networking disabled. The spool
+is shared producer storage; the `eval-untrusted` profile has no access to it.
+The service configuration and source token stay outside the sandbox. Without
+a local MV installation, use a spool inside the session directory.
+`a2 doctor --verify-sandbox` checks the configured mount when available.
+
+
 | Resource | Alert threshold | Stop threshold |
 | --- | --- | --- |
 | Free inodes | 15% | 2% |
