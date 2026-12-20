@@ -608,7 +608,7 @@ function detailsButton(id,label='',target='detail') {
   button.setAttribute('aria-controls',target);
   button.onclick = () => {
     if (target==='detail' && view==='sessions' && !sessionName) {
-      overview={name:timelineName,id:selected,query:$('#search').value,y:window.scrollY,top:$('#timeline-list').scrollTop,step:id};
+      overview={name:timelineName,id:selected,query:$('#search').value,y:window.scrollY,step:id};
       location.hash='sessions/'+timelineName;
       return;
     }
@@ -739,7 +739,6 @@ function selectTimeline(name) {
     timelineName=name;
     initialStep=!!name && !revealStep;
     $('#steps').replaceChildren();
-    $('#timeline-list').scrollTop=0;
     $('#charts').hidden=true;
     setText($('#session-meta'),'');
     if (name) {
@@ -908,12 +907,8 @@ function drawTimeline() {
   }
   if (live) {
     const target=list.querySelector('[data-state="RUNNING"]');
-    const panel=$('#timeline-list');
-    if (!sessionName && matchMedia('(min-width:1200px)').matches) {
-      panel.scrollTop+=target.getBoundingClientRect().top-panel.getBoundingClientRect().top
-        -(panel.clientHeight-target.offsetHeight)/2;
-    } else if (sessionName && target.getBoundingClientRect().bottom>window.innerHeight) {
-      target.scrollIntoView({block:'center'});
+    if (target && target.getBoundingClientRect().bottom>window.innerHeight) {
+      target.scrollIntoView({block:'nearest'});
     }
   }
   setText($('#timeline-note'),index?'':'No matching runs');
@@ -970,7 +965,6 @@ function navigate() {
   }
   if (returning) {
     window.scrollTo(0,overview?.y ?? 0);
-    panel.scrollTop=overview?.top ?? 0;
     $('#steps [aria-current=true] button')?.focus({preventScroll:true});
   }
   if ((entering || returning) && matchMedia('(min-width:1200px) and (prefers-reduced-motion:no-preference)').matches) {

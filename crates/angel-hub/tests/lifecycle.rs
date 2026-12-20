@@ -277,6 +277,8 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .text()
         .await?;
     assert!(page.contains("Agent Angel"));
+    assert!(page.contains(concat!("Hub v", env!("CARGO_PKG_VERSION"))));
+    assert!(!page.contains("__HUB_VERSION__"));
     assert!(
         page.contains(r#"rel="icon" type="image/svg+xml" sizes="any" href="/assets/favicon.svg""#)
     );

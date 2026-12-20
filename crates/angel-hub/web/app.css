@@ -43,9 +43,8 @@ h2 {margin:0}
 .wait {color:var(--tm-warning)}
 .tm-nav__item span {margin-left:auto;font:var(--tm-text-sm) var(--tm-font-mono)}
 @media(min-width:1200px){
-  #workspace:has(> #detail:not([hidden])) {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
-  #workspace.sessions:has(> #timeline-list:not([hidden])) {grid-template-columns:minmax(0,1fr) minmax(20rem,27rem)}
-  #workspace.sessions #timeline-list {position:sticky;top:calc(var(--tm-topbar-h) + var(--tm-space-3));max-height:calc(100dvh - var(--tm-topbar-h) - var(--tm-space-6));overflow-y:auto}
+  #workspace:has(> #detail:not([hidden])),
+  #workspace.sessions:has(> #timeline-list:not([hidden])) {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:720px){
   #dashboard .tm-panel-grid {grid-template-columns:minmax(0,1fr)}
@@ -69,6 +68,7 @@ h2 {margin:0}
 #timeline {display:grid;gap:var(--tm-space-2)}
 #timeline-title {font-size:var(--tm-text-lg)}
 #session-meta {flex-basis:100%}
+#hub-version {margin-inline-end:auto}
 #timeline-note:empty {display:none}
 #timeline-note {padding-inline:var(--tm-panel-pad)}
 #charts {margin-left:auto}

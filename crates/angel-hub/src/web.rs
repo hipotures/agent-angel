@@ -49,7 +49,12 @@ pub async fn router(api: Router) -> Result<Router> {
         .into_router()
         .route(
             "/",
-            get(|| async { Html(include_str!("../web/index.html")) }),
+            get(|| async {
+                Html(
+                    include_str!("../web/index.html")
+                        .replace("__HUB_VERSION__", env!("CARGO_PKG_VERSION")),
+                )
+            }),
         )
         .route("/assets/{*path}", get(asset))
         .merge(api))
