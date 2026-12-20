@@ -4,6 +4,7 @@ body {margin:0}
 .spacer {flex:1}
 header strong,h1,#time,#status,#info,.legend,#chart {font-family:var(--tm-font-mono)}
 header strong {font-size:15px;letter-spacing:-.5px}
+#time-range {width:auto;min-height:var(--tm-control-sm);flex-shrink:0}
 .tm-brand svg,.good,#status.live {color:var(--tm-success)}
 .bad,#status.error {color:var(--tm-danger)}
 #status::before {content:"● ";font-size:11px}
@@ -61,7 +62,7 @@ h2 {margin:0}
   .settings-rail {display:none}
   .settings-top {display:inline-flex}
 }
-@media(max-width:360px){
+@media(max-width:420px){
   .tm-brand strong {display:none}
 }
 

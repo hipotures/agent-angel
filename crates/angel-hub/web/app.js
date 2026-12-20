@@ -25,6 +25,7 @@ function filterTests() {
     $('#charts').hidden=true;
   }
   for (const key of Object.keys(pages)) pages[key]=1;
+  recentPageAnchor=0;
   refresh();
 }
 showTests.onchange=()=>{
@@ -98,6 +99,41 @@ function sessionLink(el,name,record) {
 }
 const pages={dashboard:1,sessions:1,runs:1,wakes:1};
 let pageData, summaryData, selectPageEnd=false;
+let recentPageSize=0, recentPageAnchor=0;
+const timeRange=$('#time-range');
+function fitRecentPage() {
+  const panel=$('#recent-runs-panel');
+  const table=$('#recent-runs');
+  const wrap=table.parentElement;
+  const footer=$('#recent-pagination');
+  const rootFont=parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const expanded=zoomedPanel===panel;
+  let height=parseFloat(getComputedStyle(wrap).maxHeight);
+  if (expanded) {
+    const dialogStyle=getComputedStyle(zoomDialog);
+    const footerStyle=getComputedStyle(footer);
+    const footerHeight=footer.getBoundingClientRect().height ||
+      parseFloat(footerStyle.getPropertyValue('--tm-control-sm'))*rootFont +
+      parseFloat(footerStyle.paddingTop)+parseFloat(footerStyle.paddingBottom)+parseFloat(footerStyle.borderTopWidth);
+    height=parseFloat(dialogStyle.maxHeight)-parseFloat(dialogStyle.borderTopWidth)-
+      parseFloat(dialogStyle.borderBottomWidth)-panel.querySelector('[data-expand-head]').getBoundingClientRect().height-footerHeight;
+  }
+  const headerHeight=matchMedia('(max-width:639px)').matches ? 0 : table.tHead.getBoundingClientRect().height;
+  const firstRow=table.tBodies[0].rows[0];
+  const rowHeight=firstRow?.getBoundingClientRect().height ||
+    parseFloat(getComputedStyle(table).getPropertyValue('--tm-row'))*rootFont*
+      (matchMedia('(max-width:639px)').matches ? table.tHead.rows[0].cells.length : 1);
+  const scrollbarHeight=wrap.offsetHeight-wrap.clientHeight;
+  // The API clamps the size to 100. Keep the current record in view on resize.
+  const size=Math.max(1,Math.min(100,Math.floor((height-headerHeight-scrollbarHeight)/rowHeight)));
+  if (size===recentPageSize) return false;
+  pages.dashboard=Math.floor(recentPageAnchor/size)+1;
+  recentPageSize=size;
+  return true;
+}
+function resizeRecentPage() {
+  if (view==='dashboard' && fitRecentPage()) refresh();
+}
 function pagination(target,data,change) {
   target.hidden=!data || !data.total;
   if (target.hidden) {delete target.dataset.signature;return;}
@@ -124,6 +160,7 @@ function pagination(target,data,change) {
 }
 function changePage(page) {
   pages[view]=page;
+  if (view==='dashboard') recentPageAnchor=(page-1)*recentPageSize;
   selected=undefined;
   refresh();
 }
@@ -169,6 +206,7 @@ function recent(runs) {
   $('#info').hidden = !!latest.length;
   setText($('#info'),'No runs yet');
   pagination($('#recent-pagination'),pageData,changePage);
+  requestAnimationFrame(resizeRecentPage);
 }
 
 let selected, approvalPending = false;
@@ -726,6 +764,7 @@ function showZoomPanel(panel) {
   if (!sessionName && (previous?.id==='timeline-list' || panel.id==='timeline-list') && sessionData) drawTimeline();
   updateZoomNavigation();
   zoomControls.get(panel).toggle.focus({preventScroll:true});
+  if (panel.id==='recent-runs-panel' || previous?.id==='recent-runs-panel') resizeRecentPage();
 }
 for (const panel of document.querySelectorAll('[data-expand-panel]')) {
   const group=element('div','','row');
@@ -755,6 +794,7 @@ zoomDialog.addEventListener('close',()=>{
   const previous=restoreZoomPanel();
   if (previous?.id==='timeline-list' && !sessionName && sessionData) drawTimeline();
   if (previous && !previous.hidden) zoomControls.get(previous).toggle.focus({preventScroll:true});
+  if (previous?.id==='recent-runs-panel') resizeRecentPage();
 });
 zoomDialog.addEventListener('click',event=>{
   if (event.target===zoomDialog) zoomDialog.close();
@@ -1124,6 +1164,7 @@ function navigate() {
   else $('#records-title').parentElement.after($('#filter'));
   const listOrigin=restore ?? (returning?overview:null);
   if (!sessionName && Object.hasOwn(pages,view)) pages[view]=listOrigin?.page ?? 1;
+  if (view==='dashboard') recentPageAnchor=(pages.dashboard-1)*recentPageSize;
   for (const [id,value] of [['status-filter',listOrigin?.state],['tag-filter',listOrigin?.tag]]) {
     const select=document.getElementById(id);
     if (value && !Array.from(select.options).some(option=>option.value===value)) select.add(new Option(value,value));
@@ -1168,15 +1209,17 @@ new ResizeObserver(()=>finishedChart?.resize()).observe(chartElement);
 chartElement.onkeydown=event=>{
   if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key) || !finishedChart) return;
   event.preventDefault();
-  chartIndex=event.key==='Home'?0:event.key==='End'?23:Math.max(0,Math.min(23,chartIndex+(event.key==='ArrowRight'?1:-1)));
+  const last=chartBins.length-1;
+  chartIndex=event.key==='Home'?0:event.key==='End'?last:Math.max(0,Math.min(last,chartIndex+(event.key==='ArrowRight'?1:-1)));
   finishedChart.dispatchAction({type:'showTip',seriesIndex:0,dataIndex:chartIndex});
   const counts=chartBins[chartIndex];
   setText($('#chart-readout'),chartLabels[chartIndex]+' · Completed: '+counts[0]+' · Failed or hung: '+counts[1]+' · Stopped: '+counts[2]);
 };
 function drawChart() {
   if (!summaryData) return;
-  const start=summaryData.now-86400;
+  const {start,width}=summaryData;
   chartBins=summaryData.bins;
+  chartIndex=Math.min(chartIndex,chartBins.length-1);
   const empty=!chartBins.some(bin=>bin.some(Boolean));
   chartElement.hidden=empty;
   $('#chart-empty').hidden=!empty;
@@ -1189,7 +1232,8 @@ function drawChart() {
     finishedChart=echarts.init(chartElement,'agent-angel',{renderer:'svg'});
     finishedChartTheme=theme;
   }
-  chartLabels=chartBins.map((_,i)=>clock.format((start+i*3600)*1000));
+  const formatter=summaryData.now-start>86400?dateTime:clock;
+  chartLabels=chartBins.map((_,i)=>formatter.format((start+i*width)*1000));
   finishedChart.resize();
   finishedChart.setOption({
     animation:false,
@@ -1214,6 +1258,8 @@ function draw({nodes,runs,wakes},previous) {
   }
   if (!summaryData) return;
   const {states,bins,pending}=summaryData;
+  const rangeLabel=timeRange.selectedOptions[0].textContent;
+  setText($('#finished-runs-title'),'Finished runs · '+rangeLabel);
   const attention=$('#attention-alert');
   attention.hidden=!pending;
   const attentionMessage=pending+' unacknowledged wake'+(pending===1?'':'s');
@@ -1229,8 +1275,8 @@ function draw({nodes,runs,wakes},previous) {
     ['Approved nodes',nodes.filter(n=>n.status==='APPROVED').length+' / '+nodes.length,'good'],
     ['Running',states.RUNNING ?? 0,'running'],
     ['Queued',states.QUEUED ?? 0,'wait'],
-    ['Completed · 24 h',bins.reduce((sum,bin)=>sum+bin[0],0),'good'],
-    ['Failed or hung · 24 h',summaryData.failed,'bad'],
+    ['Completed · '+rangeLabel,bins.reduce((sum,bin)=>sum+bin[0],0),'good'],
+    ['Failed or hung · '+rangeLabel,summaryData.failed,'bad'],
     ['Unacknowledged wakes',pending,'wait']
   ];
   metrics.forEach(([label,value,color],i)=>{
@@ -1240,6 +1286,7 @@ function draw({nodes,runs,wakes},previous) {
       box.append(element('div',label,'tm-kpi__label'),element('div',''));
       $('#metrics').append(box);
     }
+    setText(box.firstChild,label);
     const field = box.lastChild;
     const cls = 'tm-kpi__value '+(value && color!=='good'?color:'');
     if (field.className !== cls) field.className = cls;
@@ -1269,7 +1316,9 @@ async function refresh() {
   try {
     const currentView=view, currentSession=sessionName;
     const collection=currentView==='dashboard'?'runs':currentView;
-    const params=new URLSearchParams({include_tests:includeTests,page:pages[currentView] || 1,size:10});
+    if (currentView==='dashboard') fitRecentPage();
+    const params=new URLSearchParams({include_tests:includeTests,range:timeRange.value,page:pages[currentView] || 1,
+      size:currentView==='dashboard'?recentPageSize:10});
     if (currentView==='dashboard') params.set('order','recent');
     else if (!currentSession) {
       params.set('search',$('#search').value);
@@ -1282,15 +1331,18 @@ async function refresh() {
       return response.json();
     };
     const [nodes,summary,data]=await Promise.all([
-      get('nodes'),get('dashboard-summary?include_tests='+includeTests),
+      get('nodes'),get('dashboard-summary?include_tests='+includeTests+'&range='+params.get('range')),
       currentSession || collection==='nodes'?null:get('page/'+collection+'?'+params)
     ]);
-    if (showTests.checked!==includeTests || view!==currentView || sessionName!==currentSession || refreshQueued) return;
+    if (showTests.checked!==includeTests || timeRange.value!==params.get('range') || view!==currentView || sessionName!==currentSession || refreshQueued) return;
     const previous=snapshot;
     summaryData=summary;
     const samePage=JSON.stringify(pageData)===JSON.stringify(data);
     pageData=data;
-    if (data) pages[currentView]=data.page;
+    if (data) {
+      pages[currentView]=data.page;
+      if (currentView==='dashboard' && recentPageAnchor>=data.total) recentPageAnchor=(data.page-1)*data.size;
+    }
     snapshot={nodes,sessions:[],runs:[],wakes:[]};
     if (previous && JSON.stringify(previous.nodes)===JSON.stringify(nodes)) snapshot.nodes=previous.nodes;
     if (data) snapshot[collection]=samePage && previous ? previous[collection] : data.rows;
@@ -1313,7 +1365,13 @@ $('#back-sessions').onclick=event=>{
   }
 };
 window.addEventListener('hashchange', navigate);
+window.addEventListener('resize',resizeRecentPage);
 $('#refresh').onclick = refresh;
+timeRange.onchange=()=>{
+  for (const key of Object.keys(pages)) pages[key]=1;
+  recentPageAnchor=0;
+  refresh();
+};
 function changeFilter() {
   if (sessionName || view==='nodes') drawList();
   else {pages[view]=1;refresh();}
