@@ -371,6 +371,8 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
   `A2_5H_POINTER` and `A2_WEEKLY_POINTER` to override the JSON Pointer paths
   for the remaining percentages. Each window must have at least 10% remaining.
   A missing source, an error or a stale snapshot keeps the wake in the queue.
+  The Hub rechecks waiting quota within 60 seconds, honoring shorter provider
+  retry hints. Wake delivery resumes when a fresh response confirms enough quota.
   See [Manage queued wakes](#manage-queued-wakes) for account corrections
   and HTTP error diagnostics.
 - Set `A2_AUTO_APPROVE_CIDRS` to a comma-separated list of networks. The Hub

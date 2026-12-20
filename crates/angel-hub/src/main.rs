@@ -63,6 +63,9 @@ async fn main() -> Result<()> {
         .connect_with(opts)
         .await?;
     sessions::migrate(&db).await?;
+    // Pending quota waits from older Hub versions may have a long provider delay.
+    q("UPDATE wakes SET next_attempt_at=unixepoch() WHERE state IN ('WAITING_QUOTA','HELD') AND last_error='quota unavailable'")
+        .execute(&db).await?;
     let h = Hub {
         memos: Arc::default(),
         db,

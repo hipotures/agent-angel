@@ -49,7 +49,14 @@ impl HttpJsonQuotaProvider {
     }
 
     async fn get_json(&self, url: &str) -> Result<Value> {
-        let err = |e: reqwest::Error| Error::Driver(e.without_url().to_string());
+        let path = reqwest::Url::parse(url).ok().map(|u| u.path().to_owned());
+        let err = |e: reqwest::Error| {
+            Error::Driver(format!(
+                "{} ({})",
+                e.without_url(),
+                path.as_deref().unwrap_or("invalid endpoint")
+            ))
+        };
         let response = self.client.get(url).send().await.map_err(err)?;
         if response.error_for_status_ref().is_err() {
             // Exclude credentials and query parameters from persisted diagnostics.
@@ -212,7 +219,25 @@ impl QuotaProvider for HttpJsonQuotaProvider {
             &percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC)
                 .to_string(),
         );
-        Ok(Self::decision(&self.get_json(&url).await?))
+        let snapshot = self.get_json(&url).await?;
+        let decision = Self::decision(&snapshot);
+        let reason = if snapshot["stale"] == true {
+            Some("stale quota snapshot")
+        } else if !snapshot["error"].is_null() {
+            Some("quota provider reported an error")
+        } else if decision.remaining_5h_pct.is_none() || decision.remaining_weekly_pct.is_none() {
+            Some("quota snapshot missing 5h or weekly remaining percentage")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            let path = reqwest::Url::parse(&url).ok().map(|u| u.path().to_owned());
+            return Err(Error::Driver(format!(
+                "{reason} ({})",
+                path.as_deref().unwrap_or("invalid endpoint")
+            )));
+        }
+        Ok(decision)
     }
 }
 

@@ -8,6 +8,14 @@ pub fn quota_ready(decision: &QuotaDecision) -> bool {
             .all(|p| p.is_some_and(|n| (10.0..=100.0).contains(&n)))
 }
 
+/// Recheck quota frequently even when a provider reports a distant reset or cache expiry.
+pub fn quota_retry_secs(decision: Option<&QuotaDecision>) -> u64 {
+    decision
+        .and_then(|d| d.retry_after_secs)
+        .unwrap_or(60)
+        .clamp(1, 60)
+}
+
 pub fn initial_wake(run: &RunSpec, drained: bool) -> Option<WakeState> {
     (!run.no_wake).then_some(if drained {
         WakeState::Held
@@ -32,6 +40,11 @@ mod tests {
             retry_after_secs: None,
         };
         assert!(quota_ready(&d));
+        d.retry_after_secs = Some(543);
+        assert_eq!(quota_retry_secs(Some(&d)), 60);
+        d.retry_after_secs = Some(5);
+        assert_eq!(quota_retry_secs(Some(&d)), 5);
+        assert_eq!(quota_retry_secs(None), 60);
         for v in [None, Some(9.), Some(f64::NAN)] {
             d.remaining_weekly_pct = v;
             assert!(!quota_ready(&d));
