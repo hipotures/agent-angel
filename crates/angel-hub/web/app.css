@@ -17,9 +17,8 @@ h2 {margin:0}
 
 #filter .tm-input-group {flex:1;min-width:9rem}
 #filter .tm-select {width:auto;max-width:100%}
-#workspace {display:grid;grid-template-columns:minmax(0,1fr) minmax(20rem, 27rem);gap:var(--tm-gap-region);align-items:start}
+#workspace {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--tm-gap-region);align-items:start}
 #workspace>* {min-width:0;overflow-wrap:anywhere}
-#workspace.sessions {grid-template-columns:minmax(0,1fr) minmax(20rem, 27rem)}
 #list tr,#steps tr {cursor:pointer}
 #list td,#steps td {vertical-align:middle}
 #list td:not(.tm-cell-primary),#steps td:not(.tm-cell-primary) {overflow-wrap:normal;word-break:normal}
@@ -35,10 +34,9 @@ h2 {margin:0}
 .wait {color:var(--tm-warning)}
 .tm-nav__item span {margin-left:auto;font:var(--tm-text-sm) var(--tm-font-mono)}
 @media(min-width:1200px){
-  #detail,#workspace.sessions #timeline-list {position:sticky;top:calc(var(--tm-topbar-h) + var(--tm-space-3));max-height:calc(100dvh - var(--tm-topbar-h) - var(--tm-space-6));overflow-y:auto}
-}
-@media(max-width:1199px){
-  #workspace,#workspace.sessions {grid-template-columns:minmax(0,1fr)}
+  #workspace:has(> #detail:not([hidden])) {grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+  #workspace.sessions:has(> #timeline-list:not([hidden])) {grid-template-columns:minmax(0,1fr) minmax(20rem,27rem)}
+  #workspace.sessions #timeline-list {position:sticky;top:calc(var(--tm-topbar-h) + var(--tm-space-3));max-height:calc(100dvh - var(--tm-topbar-h) - var(--tm-space-6));overflow-y:auto}
 }
 @media(max-width:720px){
   #dashboard .tm-panel-grid {grid-template-columns:minmax(0,1fr)}
@@ -75,6 +73,7 @@ h2 {margin:0}
 .running {color:var(--tm-info)}
 /* Application layout. Visual styling comes from The Mechanics components. */
 .row,.tm-dialog__foot,#actions {display:flex;flex-wrap:wrap;gap:var(--tm-space-2)}
+#detail {container-type:inline-size}
 #detail .detail-body {display:flex;flex-direction:column;gap:var(--tm-space-1)}
 #detail .detail-body>p {margin:0}
 #detail .detail-body>* {min-width:0}
@@ -101,5 +100,8 @@ h2 {margin:0}
 .memo-path #memo-path {min-width:0;flex:1}
 #memo-status:not(:empty) {display:block;margin-top:var(--tm-space-2)}
 .metadata-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--tm-space-2)}
+@container (min-width:40rem) {
+  .metadata-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
 #detail .metadata-grid dd {margin:var(--tm-space-1) 0 0}
 #command-text {margin-top:var(--tm-space-2)}
