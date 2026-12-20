@@ -112,7 +112,7 @@ configuration. Herdr's agent registry reports the type, while account identity
 comes from the agent. If the account cannot be uniquely resolved, set
 `A2_ACCOUNT` or pass `--account` with the Agent Accounts profile ID.
 Use `a2 doctor --json` inside each agent pane to inspect the detected pane,
-agent and account. Installing from a pane reports the same information.
+agent and account. Installation can be run from an ordinary shell.
 For Antigravity (`agy`), A2 reads the signed-in email from `agy login --status`
 using the agent process account environment. The Hub matches the email to the
 Antigravity provider in Agent Accounts. If that profile has no account identity,

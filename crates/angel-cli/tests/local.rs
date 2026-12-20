@@ -133,6 +133,31 @@ esac
     assert!(install().status.success());
 }
 #[test]
+fn install_from_plain_herdr_pane_skips_console_detection() {
+    let home = Home::new();
+    for (name, script) in [
+        ("systemctl", "#!/bin/sh\nexit 0\n"),
+        ("herdr", "#!/bin/sh\n: > \"$HOME/herdr-called\"\nexit 1\n"),
+    ] {
+        let path = home.0.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let installed = home
+        .command()
+        .env("PATH", &home.0)
+        .env("HERDR_PANE_ID", "shell-pane")
+        .env_remove("A2_AGENT")
+        .args(["install", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert!(installed.status.success());
+    let data: Value = serde_json::from_slice(&installed.stdout).unwrap();
+    assert!(data["data"].get("console").is_none());
+    assert!(!home.0.join("herdr-called").exists());
+}
+
+#[test]
 fn machine_readable_errors() {
     let h = Home::new();
     let out = h.command().args(["submit", "--json"]).output().unwrap();

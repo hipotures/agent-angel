@@ -230,9 +230,7 @@ async fn execute(cli: Cli) -> Result<Value> {
     }
     if let Install { hub_url, driver } = cli.cmd {
         confirm(cli.yes)?;
-        let mut installed = setup::install(hub_url, driver)?;
-        installed["console"] = setup::console_status(&config()?).await;
-        return Ok(installed);
+        return setup::install(hub_url, driver);
     }
     let c = config()?;
     let client = reqwest::Client::builder()
