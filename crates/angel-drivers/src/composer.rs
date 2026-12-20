@@ -80,7 +80,20 @@ pub(crate) fn typing(agent: AgentType, panel: &str) -> Typing {
             };
             // Claude and agy use a prompt between horizontal rules. A draft
             // can span several rows, including a blank first line.
-            rows.iter().rposition(Row::rule).is_some_and(|end| {
+            rows.iter().rposition(Row::rule).is_some_and(|mut end| {
+                // Antigravity can display a Swarm status row below the
+                // composer, with its own closing rule.
+                if agent == AgentType::Antigravity
+                    && end >= 2
+                    && rows[end - 2].rule()
+                    && rows[end - 1].text.trim_start().starts_with("● Swarm(")
+                    && rows[end - 1]
+                        .text
+                        .trim_end()
+                        .ends_with("alt+s board · alt+x dismiss")
+                {
+                    end -= 2;
+                }
                 rows[..end]
                     .iter()
                     .rposition(Row::rule)
@@ -166,6 +179,29 @@ mod tests {
         );
         assert_eq!(
             typing(AgentType::Gemini, "╭────╮\n│ >  │\n│  draft │\n╰────╯"),
+            Typing::Active
+        );
+    }
+
+    #[test]
+    fn antigravity_swarm_status_below_prompt() {
+        let panel = |input: &str| {
+            format!(
+                "old output\n─────\n>{input}\n─────\n  \x1b[38;5;2m●\x1b[0m Swarm(search)  Done · 67 posts · alt+s board · alt+x dismiss\n─────\n? for shortcuts"
+            )
+        };
+        assert_eq!(typing(AgentType::Antigravity, &panel("")), Typing::Idle);
+        assert_eq!(
+            typing(AgentType::Antigravity, &panel(" draft")),
+            Typing::Active
+        );
+        assert_eq!(
+            typing(AgentType::Antigravity, &panel("\n   continuation")),
+            Typing::Active
+        );
+        let unknown_footer = panel("").replace("●", "?");
+        assert_eq!(
+            typing(AgentType::Antigravity, &unknown_footer),
             Typing::Active
         );
     }
