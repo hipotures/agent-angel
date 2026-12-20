@@ -3,8 +3,20 @@ use angel_core::*;
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
 };
 pub struct SystemdBwrapDriver;
+
+fn supports_literal_scope_arguments() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        Command::new("systemd-run")
+            .args(["--expand-environment=no", "--help"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
+}
 
 // The MV installer writes an absolute, unquoted MV_SPOOL into its private
 // service environment. Read only that setting; never source the file or
@@ -90,6 +102,13 @@ impl SystemdBwrapDriver {
             format!("--property=CPUQuota={}%", p.cpu_quota_pct),
             format!("--property=TasksMax={}", p.tasks_max),
         ];
+        // Newer systemd-run versions expand $VAR and ${VAR} in scope
+        // arguments on the host. Pass literal arguments to bwrap so only the
+        // sandbox's shell can expand its environment. Pre-254 versions do
+        // not support this option and did not expand scope arguments.
+        if supports_literal_scope_arguments() {
+            argv.push("--expand-environment=no".into());
+        }
         let mut args = vec![
             "bwrap",
             "--die-with-parent",
@@ -399,22 +418,22 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires bubblewrap and user namespaces on the local Linux host"]
+    #[ignore = "requires systemd user manager, bubblewrap and user namespaces on Linux"]
     fn mv_spool_live_bind() {
         let f = Fixture::new();
         for seccomp in ["none", "strict-cpu"] {
             let cmd = f.command(seccomp).unwrap();
-            let start = cmd.argv.iter().position(|v| v == "bwrap").unwrap();
             let end = cmd.argv.iter().position(|v| v == "--").unwrap();
-            // Exercise the generated bwrap arguments, independently of the
-            // systemd scope and the CLI's resource-limit shim.
+            // Exercise the actual systemd scope and bwrap arguments, replacing
+            // only the CLI resource-limit shim with a test shell.
             let script = if seccomp == "none" {
-                "test -z \"${MV_SOURCE_TOKEN+x}\" && test ! -e \"$1\" && mkdir \"$MV_SPOOL/test-experiment\" && printf sample > \"$MV_SPOOL/test-experiment/pending.json\""
+                "inside=ok; test \"${inside}\" = ok && test -z \"${MV_SOURCE_TOKEN+x}\" && test ! -e \"$1\" && mkdir \"$MV_SPOOL/test-experiment\" && printf sample > \"$MV_SPOOL/test-experiment/pending.json\""
             } else {
                 "test -z \"${MV_SPOOL+x}\" && test ! -e \"$1\" && test ! -e \"$2\""
             };
-            let output = std::process::Command::new(&cmd.argv[start])
-                .args(&cmd.argv[start + 1..=end])
+            let output = Command::new(&cmd.argv[0])
+                .args(&cmd.argv[1..=end])
+                .env("MV_SOURCE_TOKEN", "test-host-token")
                 .args([
                     "sh",
                     "-c",
@@ -427,6 +446,11 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.stderr.is_empty(),
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
