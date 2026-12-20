@@ -628,7 +628,6 @@ function markSelected(card,id=selected) {
   if (card.getAttribute('aria-current')===active) return;
   card.setAttribute('aria-current',active);
   card.setAttribute('aria-selected',active);
-  card.querySelector('[data-record-select]').setAttribute('aria-pressed',active);
 }
 const recordState = row => row.activity ?? row.state ?? row.status;
 function filterOptions(rows) {
@@ -650,9 +649,9 @@ function filterRecord(record) {
   return (!$('#status-filter').value || recordState(record)===$('#status-filter').value)
     && (!$('#tag-filter').value || tagsOf(record).includes($('#tag-filter').value));
 }
-function tableHead(target,labels) {
+function tableHead(target,labels,numeric=[]) {
   const row=element('tr','');
-  row.append(...labels.map(label=>element('th',label)));
+  row.append(...labels.map(label=>element('th',label,numeric.includes(label)?'tm-col-num':'')));
   target.replaceChildren(row);
 }
 function rowCell(row,value,cls='') {
@@ -676,7 +675,7 @@ function drawList() {
   if (selected!==(current && keyOf(current))) setText($('#message'),'');
   selected=current && keyOf(current);
   const headers={sessions:['Session','Node','Status','Runs','Tags'],nodes:['Node','Status','Last seen'],runs:['Run / session','Node','Status','Started','Tags'],wakes:['Run / session','Status','Event','Attempts','Tags']};
-  tableHead($('#list-head'),headers[view]);
+  tableHead($('#list-head'),headers[view],['Runs','Attempts']);
   const list=$('#list');
   const focused=document.activeElement?.closest('#list tr')?.dataset.id;
   list.replaceChildren(...records.map(record=>{
@@ -830,12 +829,15 @@ function drawTimeline() {
   const mark=element('span','','tm-mark');
   mark.dataset.state=markState(activity);
   plate.append(mark,activity);
-  meta.replaceChildren(element('span',hostname+' · '+suffix),plate);
+  meta.replaceChildren(element('span',hostname+' · '+suffix,'tm-meta'),plate);
   const charts=$('#charts');
   charts.hidden=!dashboard_url;
   if (dashboard_url) charts.href=dashboard_url;
   const query=sessionName ? $('#search').value.trim().toLowerCase() : '';
   const list=$('#steps');
+  const compact=!sessionName;
+  const headers=compact ? ['Step / run','Status','Started'] : ['Step / run','Status','Started','Memo / events'];
+  tableHead($('#steps-head'),headers);
   if (sessionName) filterOptions(runs);
   const previous = new Map(Array.from(list.children,li=>[li.dataset.id,li]));
   const grouped=new Map();
@@ -858,7 +860,7 @@ function drawTimeline() {
     if (!current || run.run_id===preferred) current=run;
     const old=previous.get(run.run_id);
     previous.delete(run.run_id);
-    const signature=JSON.stringify([run,zonePicker.value]);
+    const signature=JSON.stringify([run,zonePicker.value,compact]);
     let item=old;
     if (!old || stepContent.get(old)!==signature) {
       item=element('tr','');
@@ -868,12 +870,19 @@ function drawTimeline() {
       title.append(element('span',short(run.run_id),'tm-table__secondary tm-mono'));
       const state=rowCell(item,element('span',run.state,badgeClass(run.state)));
       if (run.wake_state && run.wake_state!=='ACKED') state.append(element('span',run.wake_state,badgeClass(run.wake_state)));
-      rowCell(item,date(run.started_at || run.created_at),'tm-mono');
-      const memo=rowCell(item,run.memo_title || '—');
-      memo.append(element('span','','tm-table__secondary event-count'));
+      const started=date(run.started_at || run.created_at);
+      const time=rowCell(item,compact?started.replace(', ',' ').replace(/:\d{2}$/,''):started,'tm-mono');
+      if (compact) time.dataset.tmTip=started;
+      const memo=compact ? title : rowCell(item,'');
+      const memoTitle=element('span',run.memo_title || '—',compact?'tm-table__secondary tm-truncate':'');
+      if (compact) {
+        memoTitle.tabIndex=0;
+        memoTitle.setAttribute('data-tm-tip-overflow','');
+      }
+      memo.append(memoTitle,element('span','','tm-table__secondary event-count'));
       if (run.stop_reason || run.fail_reason) memo.append(element('span',run.stop_reason || run.fail_reason,'tm-table__secondary'));
       memo.append(...tagsOf(run).map(tagChip));
-      Array.from(item.cells).forEach((cell,i)=>cell.dataset.label=['Step / run','Status','Started','Memo / events'][i]);
+      Array.from(item.cells).forEach((cell,i)=>cell.dataset.label=headers[i]);
       item.onclick=event=>{if (!event.target.closest('button,a')) title.firstChild.click();};
       stepContent.set(item,signature);
       if (old) old.replaceWith(item);

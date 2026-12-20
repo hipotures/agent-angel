@@ -26,6 +26,15 @@ h2 {margin:0}
 #dashboard .tm-panel-grid .tm-panel {min-width:0}
 #list .tm-btn,#steps .tm-btn {text-align:left;white-space:normal;justify-content:flex-start;padding-inline:0;color:var(--tm-link);font-weight:var(--tm-weight-semibold)}
 #list .tm-chip,#steps .tm-chip {margin-inline-end:var(--tm-space-1)}
+#list tr[aria-selected="true"] [data-record-select],#steps tr[aria-selected="true"] [data-record-select] {background:transparent}
+#workspace.sessions #timeline-list .tm-table {table-layout:fixed}
+#workspace.sessions #steps-head th:first-child {width:43%}
+#workspace.sessions #steps-head th:nth-child(2) {width:33%}
+#workspace.sessions #steps-head th:nth-child(3) {width:24%}
+#workspace.sessions #steps td.tm-mono {white-space:normal;overflow-wrap:anywhere}
+#workspace.sessions #steps .tm-badge,#workspace.sessions #steps .tm-chip {max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#workspace.sessions #steps .tm-badge {display:flex;width:fit-content}
+#workspace.sessions #steps [data-record-select] {overflow-wrap:anywhere}
 #empty:empty,#message:empty {display:none}
 #dashboard-alert,#attention-alert {margin-bottom:var(--tm-gap-region)}
 #dashboard .tm-panel-grid {grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
