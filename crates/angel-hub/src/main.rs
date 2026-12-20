@@ -13,6 +13,7 @@ use serde_json::{Value as V, from_str as parse, json, to_string as encode};
 use sqlx::{Row, SqlitePool, query as q, query_scalar as scalar, sqlite::*};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 mod memo;
+mod pagination;
 mod queue;
 mod sessions;
 mod web;
@@ -93,6 +94,8 @@ async fn main() -> Result<()> {
         .route(WS, get(ws))
         .route(EVENTS, post(event))
         .route("/api/v1/{collection}", get(list))
+        .route("/api/v1/page/{collection}", get(pagination::page))
+        .route("/api/v1/dashboard-summary", get(pagination::summary))
         .route("/api/v1/{collection}/{id}/{action}", post(control))
         .route(
             "/api/v1/{collection}/{id}/tags/{tag}",
@@ -209,19 +212,8 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
             "SELECT json_object('id',id,'hostname',hostname,'status',status,'capabilities',json(capabilities_json),'last_seen_at',last_seen_at) FROM nodes WHERE (?1 IS NULL OR status=?1)"
         }
         "runs" => RUNS_SQL,
-        "sessions"=>sessions::LIST,
-        "wakes" => {
-            "SELECT json_object('id',w.id,'run_id',w.run_id,'account_id',w.account_id,'agent',json_extract(r.spec,'$.console.agent'),
-                'session_name',s.name,'run_name',r.name,'hostname',n.hostname,'memo_title',r.memo_title,
-                'created_at',w.created_at,'state',w.state,'attempts',w.attempts,'event_type',w.event_type,
-                'last_error',w.last_error,'next_attempt_at',w.next_attempt_at,
-                'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),
-                'tags',json(r.tags),'session_id',r.session_id,'node_id',r.compute_node_id,'step',r.step)
-             FROM wakes w LEFT JOIN classified_runs r ON r.id=w.run_id
-             LEFT JOIN sessions s ON s.id=r.session_id LEFT JOIN nodes n ON n.id=r.compute_node_id
-             WHERE ?1 OR NOT r.is_test
-             ORDER BY w.rowid DESC"
-        }
+        "sessions" => sessions::LIST,
+        "wakes" => WAKES_SQL,
         "drains" => {
             "SELECT json_object('id',id,'scope',scope_type,'value',scope_value,'reason',reason) FROM drains"
         }
@@ -275,6 +267,16 @@ async fn list(State(h): State<Hub>, Path(name): Path<String>, Query(mut p): Quer
     }
     Ok(Json(V::Array(rows)))
 }
+const WAKES_SQL: &str = "SELECT json_object('id',w.id,'run_id',w.run_id,'account_id',w.account_id,'agent',json_extract(r.spec,'$.console.agent'),
+                'session_name',s.name,'run_name',r.name,'hostname',n.hostname,'memo_title',r.memo_title,
+                'created_at',w.created_at,'state',w.state,'attempts',w.attempts,'event_type',w.event_type,
+                'last_error',w.last_error,'next_attempt_at',w.next_attempt_at,
+                'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),
+                'tags',json(r.tags),'session_id',r.session_id,'node_id',r.compute_node_id,'step',r.step)
+             FROM wakes w LEFT JOIN classified_runs r ON r.id=w.run_id
+             LEFT JOIN sessions s ON s.id=r.session_id LEFT JOIN nodes n ON n.id=r.compute_node_id
+             WHERE ?1 OR NOT r.is_test
+             ORDER BY w.rowid DESC";
 const RUNS_SQL: &str = "SELECT json_object(
     'run_id',r.id,'run_name',r.name,'step',r.step,'session_name',s.name,'session_id',r.session_id,
     'memo_title',r.memo_title,'memo_path',r.memo_path,'memo_sha256',r.memo_sha256,
