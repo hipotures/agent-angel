@@ -67,7 +67,7 @@ fn install_skills() -> Result<Vec<PathBuf>> {
     paths.dedup();
     for path in &paths {
         fs::create_dir_all(path.parent().unwrap())?;
-        atomic(path, include_bytes!("../../../skills/a2/SKILL.md"))?;
+        atomic(path, crate::SKILL.as_bytes())?;
     }
     Ok(paths)
 }
@@ -134,7 +134,9 @@ pub fn install(url: Option<String>, driver: Option<String>) -> Result<Value> {
         ok("systemctl", &["--user", "restart", "angeld.service"]),
         "systemd user restart failed"
     );
-    Ok(json!({"installed":bin,"service":"angeld.service","restarted":was_active,"skills":skills}))
+    Ok(
+        json!({"installed":bin,"service":"angeld.service","restarted":was_active,"skills":skills,"skill_command":"a2 --skill"}),
+    )
 }
 pub fn current_driver(c: &Config) -> &str {
     if env::var_os("A2_DRIVER").is_some() {

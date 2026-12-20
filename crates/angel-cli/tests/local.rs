@@ -56,6 +56,7 @@ esac
     );
     let first: Value = serde_json::from_slice(&first.stdout).unwrap();
     assert_eq!(first["data"]["restarted"], false);
+    assert_eq!(first["data"]["skill_command"], "a2 --skill");
     let config = home.0.join(".config/agent-angel/node.toml");
     let installed = fs::read_to_string(&config).unwrap();
     let defaults: toml::Value = toml::from_str(&installed).unwrap();
@@ -155,6 +156,20 @@ fn install_from_plain_herdr_pane_skips_console_detection() {
     let data: Value = serde_json::from_slice(&installed.stdout).unwrap();
     assert!(data["data"].get("console").is_none());
     assert!(!home.0.join("herdr-called").exists());
+}
+
+#[test]
+fn print_bundled_skill_without_configuration() {
+    let home = Home::new();
+    let output = home.command().args(["--skill"]).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, include_bytes!("../../../skills/a2/SKILL.md"));
+    assert!(output.stderr.is_empty());
+    assert!(!home.0.join(".config/agent-angel").exists());
+    let json = home.command().args(["--json", "--skill"]).output().unwrap();
+    assert!(json.status.success());
+    let value: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(value["data"], include_str!("../../../skills/a2/SKILL.md"));
 }
 
 #[test]

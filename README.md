@@ -130,7 +130,8 @@ node accepts the submission. Installation registers the
 Custom `CODEX_HOME` and `CLAUDE_CONFIG_DIR` paths and existing legacy A2
 skill installations are refreshed too. The standalone
 `~/.local/share/agent-angel/SKILL.md` copy remains available.
-New agent sessions discover the skill by its name and description.
+New agent sessions discover the skill by its name and description. Run
+`a2 --skill` to print the bundled skill directly from the installed binary.
 
 ### Fix `a2: command not found` in Bash
 

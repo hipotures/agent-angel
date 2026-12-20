@@ -9,6 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{env, fs, path::PathBuf};
+
+const SKILL: &str = include_str!("../../../skills/a2/SKILL.md");
 #[derive(Parser)]
 #[command(
     name = "a2",
@@ -34,6 +36,9 @@ struct Scope {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Print the bundled agent skill file and exit.
+    #[command(long_flag = "skill")]
+    Skill,
     Daemon,
     Install {
         #[arg(long)]
@@ -240,7 +245,7 @@ async fn execute(cli: Cli) -> Result<Value> {
     let get = |s: &str| client.get(format!("{base}/{s}"));
     let post = |s: &str| client.post(format!("{base}/{s}")).json(&json!({}));
     let req = match cli.cmd {
-        Daemon | Install { .. } => unreachable!(),
+        Daemon | Install { .. } | Skill => unreachable!(),
         Doctor { verify_sandbox } => return setup::doctor(&c, verify_sandbox).await,
         Sessions { action } => match action {
             SessionAction::List => get("sessions"),
@@ -485,6 +490,14 @@ fn main() -> std::process::ExitCode {
         Err(e) => e.exit(),
     };
     let json = cli.json;
+    if matches!(cli.cmd, Cmd::Skill) {
+        if json {
+            println!("{}", json!({"schema_version":1,"ok":true,"data":SKILL}));
+        } else {
+            print!("{SKILL}");
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
