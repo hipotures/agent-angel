@@ -67,13 +67,13 @@ h2 {margin:0}
 
 .test-setting {margin-top:16px;cursor:pointer}
 .session-link a {position:relative;z-index:1}
-#timeline {display:grid;gap:var(--tm-space-2)}
-#timeline-title {font-size:var(--tm-text-lg)}
-#session-meta {flex-basis:100%}
+#timeline-list .tm-region__head .tm-panel__actions {margin-inline-start:auto;gap:var(--tm-space-2)}
+#timeline-list [data-zoom-controls] {flex-wrap:nowrap}
+#session-tags {margin-top:0}
+#session-tags:has(.tag-form:not([hidden])) {flex-basis:100%}
 #hub-version {margin-inline-end:auto}
 #timeline-note:empty {display:none}
 #timeline-note {padding-inline:var(--tm-panel-pad)}
-#charts {margin-left:auto}
 #recent-runs td:last-child {overflow-wrap:anywhere}
 #memo-status {color:var(--tm-text-2)}
 #memo-preview {--tm-dialog-w:min(52rem,calc(100vw - 2rem))}
@@ -123,7 +123,6 @@ h2 {margin:0}
 #panel-zoom {--tm-dialog-w:min(94vw,calc(100vw - var(--tm-space-6)));max-height:90dvh;overflow:auto;overscroll-behavior:contain}
 #panel-zoom > :is(.tm-region,.tm-panel) {border:0;margin:0;min-width:0;overflow-wrap:anywhere}
 #panel-zoom > [data-expand-panel] > [data-expand-head] {position:sticky;top:0;z-index:2;background:var(--tm-head-1)}
-#panel-zoom > #timeline-list > #timeline {position:sticky;top:0;z-index:2;background:var(--tm-surface)}
 #panel-zoom #chart {height:72dvh}
 #panel-zoom #run-activity #chart {height:60dvh}
 #panel-zoom #recent-runs-panel .tm-table-wrap {max-height:none}

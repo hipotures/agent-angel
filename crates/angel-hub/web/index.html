@@ -68,10 +68,17 @@
 <div id="filter" class="tm-toolbar" role="search"><div class="tm-input-group"><span class="tm-affix" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></span><input type="search" class="tm-input" placeholder="Search…" aria-label="Search" id="search"></div><select id="status-filter" class="tm-select" aria-label="Status"></select><select id="tag-filter" class="tm-select" aria-label="Tag"></select></div>
 <div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table tm-table--stack"><thead id="list-head"></thead><tbody id="list"></tbody></table></div><div id="empty" class="tm-state"></div></section>
 <section id="timeline-list" class="tm-region" data-expand-panel hidden>
-<div id="timeline" class="tm-region__body">
-  <div class="row" data-expand-head><strong id="timeline-title"></strong><a id="back-sessions" class="tm-btn tm-btn--ghost tm-btn--sm" href="#sessions"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m7-7-7 7 7 7"/></svg><span>All sessions</span></a><a id="open-session" class="tm-btn tm-btn--ghost tm-btn--sm" hidden>Open session ↗</a><span id="session-meta" class="row"></span>
-    <a id="charts" class="tm-btn tm-btn--sm" target="_blank" rel="noopener noreferrer" hidden>Open charts ↗</a>
+<header class="tm-region__head" data-expand-head>
+  <h2 id="timeline-title" class="tm-region__title"></h2>
+  <div class="tm-panel__actions">
+    <a id="back-sessions" class="tm-btn tm-btn--ghost tm-btn--sm" href="#sessions"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5m7-7-7 7 7 7"/></svg><span>All sessions</span></a>
+    <a id="open-session" class="tm-btn tm-btn--ghost tm-btn--sm" hidden>Open session<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a id="charts" class="tm-btn tm-btn--ghost tm-btn--sm" target="_blank" rel="noopener noreferrer" hidden>Open charts<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
   </div>
+</header>
+<div id="timeline" class="tm-toolbar">
+  <div id="session-meta" class="row"></div>
+  <span class="tm-toolbar__spacer"></span>
   <div id="session-tags" class="tag-editor row"></div>
 </div>
   <div id="timeline-filter"></div><div class="tm-table-wrap tm-table-wrap--flush"><table class="tm-table tm-table--stack"><thead id="steps-head"></thead><tbody id="steps"></tbody></table></div>

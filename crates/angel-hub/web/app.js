@@ -707,8 +707,7 @@ for (const panel of document.querySelectorAll('[data-expand-panel]')) {
   toggle.onclick=()=>zoomedPanel===panel?zoomDialog.close():showZoomPanel(panel);
   group.append(navigation,toggle);
   const heading=panel.querySelector('[data-expand-head]');
-  if (panel.id==='timeline-list') $('#session-meta').before(group);
-  else heading.append(group);
+  (heading.querySelector('.tm-panel__actions') ?? heading).append(group);
   zoomControls.set(panel,{toggle,navigation,back,previous,next,position});
 }
 zoomDialog.addEventListener('close',()=>{
@@ -855,8 +854,8 @@ function selectTimeline(name) {
   const open=$('#open-session');
   open.hidden=!!sessionName || !name;
   open.href='#sessions/'+encodeURIComponent(name);
-  $('#timeline-title').hidden=!!sessionName;
-  setText($('#timeline-title'),name);
+  setText($('#timeline-title'),sessionName?'Steps':name);
+  delete $('#timeline-title').dataset.tmTip;
   if (name!==timelineName) {
     if (!sessionName) overview=null;
     resetTimeline();
@@ -949,11 +948,7 @@ function drawTimeline() {
   const activity=sessionData.activity || status;
   const meta=$('#session-meta');
   const suffix=[sessionData.queue && 'Queue '+sessionData.queue,runs.length+(runs.length===1?' run':' runs')].filter(Boolean).join(' · ');
-  const plate=element('span','','tm-status tm-status--sm');
-  const mark=element('span','','tm-mark');
-  mark.dataset.state=markState(activity);
-  plate.append(mark,activity);
-  meta.replaceChildren(element('span',hostname+' · '+suffix,'tm-meta'),plate);
+  meta.replaceChildren(element('span',hostname+' · '+suffix,'tm-meta'),element('span',activity,badgeClass(activity)));
   const charts=$('#charts');
   charts.hidden=!dashboard_url;
   if (dashboard_url) charts.href=dashboard_url;
