@@ -44,6 +44,7 @@ mod quota;
 pub use quota::*;
 mod sandbox;
 pub use sandbox::*;
+mod composer;
 mod console;
 pub use console::*;
 mod health;

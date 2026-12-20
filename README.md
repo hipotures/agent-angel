@@ -504,18 +504,21 @@ The node stores its UUID in `~/.local/state/agent-angel/node_id`. On connection
 it sends `HELLO` and receives `STATUS`. Only approved nodes receive commands.
 The Hub sends `RECEIVED` after persisting a WebSocket event. Retries reuse the
 event or command ID. The receiver must detect duplicates before changing state.
-An agent acknowledgment applies to a specific wake. Codex wake delivery and
-console resets wait briefly after inserting text before sending Enter to
-allow Codex to finish processing the paste.
+An agent acknowledgment applies to a specific wake. Herdr wake delivery and
+console resets use its native `agent prompt` submission with ordered text and
+Enter. The tmux driver waits briefly between inserting text and Enter for Codex.
 
 ## Node behavior
 
 - The agent and workload run on the same VM. Operators can control them remotely.
 - Before a reset or wake, the driver verifies process identity and checks
   whether the turn has ended. Typing, an active turn or a blocked state delays
-  delivery. If detection is unavailable, the pane must stay quiet for five
-  seconds. After 120 seconds, the driver skips the reset and reports the reason.
-  The wake returns to the queue.
+  delivery. Herdr delivery also requires a recognized empty input area and
+  a stable screen, including when a draft has been idle for several seconds.
+  If the input area cannot be recognized, delivery waits. The tmux fallback
+  requires five seconds of quiet when typing or turn detection is unavailable.
+  After 120 seconds, the driver skips the reset and reports the reason.
+  An unsuccessful wake returns to the queue.
 - If a configured heartbeat stops for 120 seconds, the node raises an alert
   and requests a pause. The `.a2/paused` marker confirms that the runner has
   paused. With network isolation, progress comes from a file in the session

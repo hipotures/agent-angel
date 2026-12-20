@@ -3,7 +3,7 @@ use angel_drivers::Terminal;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
 
 #[test]
-fn codex_enter_follows_paste_with_delay() {
+fn herdr_uses_native_prompt_and_tmux_delays_enter() {
     // Execute the driver in a child so its fake console commands cannot
     // change PATH for other tests or touch a user's actual panes.
     if std::env::var_os("A2_CONSOLE_TEST_LOG").is_some() {
@@ -46,7 +46,7 @@ printf '%s|%s\n' "$(date +%s%N)" "$*" >> "$A2_CONSOLE_TEST_LOG"
     )
     .unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "codex_enter_follows_paste_with_delay"])
+        .args(["--exact", "herdr_uses_native_prompt_and_tmux_delays_enter"])
         .env("PATH", path)
         .env("A2_CONSOLE_TEST_LOG", &log)
         .output()
@@ -58,14 +58,14 @@ printf '%s|%s\n' "$(date +%s%N)" "$*" >> "$A2_CONSOLE_TEST_LOG"
         .lines()
         .map(|line| line.split_once('|').unwrap())
         .collect();
-    assert_eq!(calls.len(), 6);
-    for driver in calls.as_chunks::<3>().0 {
-        assert!(driver[0].1.ends_with("wake message"));
-        assert!(driver[1].1.ends_with("Enter"));
-        assert!(driver[2].1.ends_with("draft"));
-        let gap = driver[1].0.parse::<u64>().unwrap() - driver[0].0.parse::<u64>().unwrap();
-        assert!(Duration::from_nanos(gap) >= Duration::from_millis(450));
-    }
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[0].1, "agent prompt test-pane wake message");
+    assert_eq!(calls[1].1, "pane send-text test-pane draft");
+    assert!(calls[2].1.ends_with("wake message"));
+    assert!(calls[3].1.ends_with("Enter"));
+    assert!(calls[4].1.ends_with("draft"));
+    let gap = calls[3].0.parse::<u64>().unwrap() - calls[2].0.parse::<u64>().unwrap();
+    assert!(Duration::from_nanos(gap) >= Duration::from_millis(450));
 }
 
 #[test]
@@ -156,4 +156,71 @@ printf 'Signed in as agy-user@example.com (Google OAuth).\n'
         assert!(output.status.success(), "{:?}", output);
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn herdr_waits_for_unsent_draft_to_clear() {
+    if let Some(dir) = std::env::var_os("A2_DRAFT_TEST_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let c = ConsoleRef {
+                    driver: "herdr".into(),
+                    target: "test-pane".into(),
+                    agent: AgentType::Antigravity,
+                    account_id: "test".into(),
+                };
+                let driver = Terminal::new("herdr").unwrap();
+                let delivery =
+                    tokio::spawn(async move { driver.guarded(&c, "wake message").await });
+                // The old quiet-screen fallback would deliver after five seconds.
+                tokio::time::sleep(Duration::from_secs(7)).await;
+                assert!(!delivery.is_finished());
+                assert!(!dir.join("delivered").exists());
+                fs::write(dir.join("clear"), "").unwrap();
+                tokio::time::timeout(Duration::from_secs(12), delivery)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    fs::read_to_string(dir.join("delivered")).unwrap(),
+                    "wake message\n"
+                );
+            });
+        return;
+    }
+    let dir = std::env::temp_dir().join(RunId::random().to_string());
+    fs::create_dir(&dir).unwrap();
+    let script = dir.join("herdr");
+    fs::write(&script, r#"#!/bin/sh
+case "$1 $2" in
+  'pane read')
+    printf '──────────\n>'
+    if [ ! -f "$A2_DRAFT_TEST_DIR/clear" ]; then printf ' a paused draft'; fi
+    printf '\n──────────\n? for shortcuts\n';;
+  'pane get') printf '{"result":{"pane":{"agent_status":"idle"}}}\n';;
+  'agent get') printf '{"result":{"agent":{"agent":"agy","agent_status":"idle"}}}\n';;
+  'pane process-info') printf '{"result":{"process_info":{"foreground_process_group_id":%s}}}\n' "$PPID";;
+  'agent prompt') printf '%s\n' "$4" >> "$A2_DRAFT_TEST_DIR/delivered";;
+  *) exit 1;;
+esac
+"#).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(dir.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "herdr_waits_for_unsent_draft_to_clear"])
+        .env("PATH", path)
+        .env("A2_DRAFT_TEST_DIR", &dir)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(output.status.success(), "{:?}", output);
 }

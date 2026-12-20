@@ -206,7 +206,7 @@ impl Terminal {
             call(
                 "herdr",
                 &[
-                    "pane", "read", &c.target, "--source", "visible", "--format", "text",
+                    "pane", "read", &c.target, "--source", "visible", "--format", "ansi", "--raw",
                 ],
             )
             .await
@@ -214,6 +214,21 @@ impl Terminal {
             call("tmux", &["capture-pane", "-p", "-t", &c.target]).await
         }
     }
+    async fn herdr_typing(&self, c: &ConsoleRef, panel: &str) -> Result<Typing> {
+        let v: Value = serde_json::from_str(&call("herdr", &["pane", "get", &c.target]).await?)
+            .map_err(err)?;
+        if field(&v, "is_typing").and_then(Value::as_bool) == Some(true)
+            || field(&v, "offset_from_bottom")
+                .and_then(Value::as_u64)
+                .is_some_and(|offset| offset > 0)
+        {
+            return Ok(Typing::Active);
+        }
+        // Herdr 0.9.5 exposes lifecycle state, but no typing field. An idle
+        // agent can still have an unsent draft. Inspect its actual composer.
+        Ok(super::composer::typing(c.agent, panel))
+    }
+
     pub async fn guarded(&self, c: &ConsoleRef, text: &str) -> Result<()> {
         if text.chars().any(char::is_control) {
             return Err(Error::Invalid("control character in prompt"));
@@ -228,17 +243,35 @@ impl Terminal {
                 last = Instant::now();
                 previous = panel
             }
-            match delivery(
-                self.turn(c).await?,
-                self.is_user_active(c).await?,
-                last.elapsed(),
-                start.elapsed(),
-            ) {
+            let typing = if self.0 {
+                self.herdr_typing(c, &previous).await?
+            } else {
+                Typing::Unsupported
+            };
+            let typing = if self.0 && last.elapsed() < Duration::from_secs(2) {
+                Typing::Active
+            } else {
+                typing
+            };
+            match delivery(self.turn(c).await?, typing, last.elapsed(), start.elapsed()) {
                 Delivery::TimedOut => return Err(Error::Invalid("console timeout")),
                 Delivery::Defer => continue,
                 Delivery::Send => {
                     if !self.is_alive(c).await? {
                         return Err(Error::Invalid("agent not alive"));
+                    }
+                    if self.0 {
+                        // Check the composer again after checking process identity.
+                        let current = self.read(c).await?;
+                        if current != previous
+                            || self.herdr_typing(c, &current).await? != Typing::Idle
+                            || matches!(self.turn(c).await?, Turn::Working | Turn::Blocked)
+                            || self.read(c).await? != current
+                        {
+                            last = Instant::now();
+                            previous = current;
+                            continue;
+                        }
                     }
                     return self.send_text(c, text, true).await;
                 }
@@ -334,13 +367,7 @@ impl ConsoleDriver for Terminal {
         if !self.0 {
             return Ok(Typing::Unsupported);
         }
-        let v: Value = serde_json::from_str(&call("herdr", &["pane", "get", &c.target]).await?)
-            .map_err(err)?;
-        Ok(match field(&v, "is_typing").and_then(Value::as_bool) {
-            Some(true) => Typing::Active,
-            Some(false) => Typing::Idle,
-            None => Typing::Unsupported,
-        })
+        self.herdr_typing(c, &self.read(c).await?).await
     }
     async fn turn(&self, c: &ConsoleRef) -> Result<Turn> {
         if !self.0 {
@@ -364,6 +391,12 @@ impl ConsoleDriver for Terminal {
     }
     async fn send_text(&self, c: &ConsoleRef, text: &str, submit: bool) -> Result<()> {
         if self.0 {
+            if submit {
+                // Herdr queues text and Enter together, using the terminal's
+                // bracketed paste mode and rejecting blocked agents.
+                call("herdr", &["agent", "prompt", &c.target, text]).await?;
+                return Ok(());
+            }
             call("herdr", &["pane", "send-text", &c.target, text]).await?;
         } else {
             call("tmux", &["send-keys", "-t", &c.target, "-l", text]).await?;
@@ -374,11 +407,7 @@ impl ConsoleDriver for Terminal {
             if c.agent == AgentType::Codex {
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
-            if self.0 {
-                call("herdr", &["pane", "send-keys", &c.target, "Enter"]).await?;
-            } else {
-                call("tmux", &["send-keys", "-t", &c.target, "Enter"]).await?;
-            }
+            call("tmux", &["send-keys", "-t", &c.target, "Enter"]).await?;
         }
         Ok(())
     }
