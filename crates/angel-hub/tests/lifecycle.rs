@@ -202,7 +202,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             "/api/v1/profiles",
             get(|| async {
                 Json(
-                    (0..4)
+                    (0..5)
                         .map(|i| {
                             json!({
                                 "id":format!("profile-{i}"),
@@ -221,11 +221,11 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             "/api/v1/profiles/{id}/limits",
             get(
                 |axum::extract::Path(id): axum::extract::Path<String>| async move {
-                    if !(0..4).any(|i| id == format!("profile-{i}")) {
+                    if !(0..5).any(|i| id == format!("profile-{i}")) {
                         return Err(axum::http::StatusCode::NOT_FOUND);
                     }
                     Ok(Json(json!({"snapshot":{"limits":[
-                        {"window_minutes":300,"used_percent":84},
+                        {"window_minutes":300,"used_percent":if id=="profile-4" {94} else {84}},
                         {"window_minutes":10080,"used_percent":68}
                     ]}})))
                 },
@@ -749,7 +749,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     );
     let waiting = wakes
         .iter()
-        .find(|w| w["state"] == "WAITING_QUOTA")
+        .find(|w| w["state"] == "WAITING_QUOTA" && w["agent"] == "CODEX")
         .unwrap();
     let wake = waiting["id"].as_str().unwrap();
     let run = waiting["run_id"].as_str().unwrap();
@@ -759,7 +759,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             .json(&body)
             .send()
     };
-    let account = json!({"account_id":"corrected"});
+    let account = json!({"account_id":"account-4"});
     let waking = wakes.iter().find(|w| w["state"] == "WAKING").unwrap()["id"]
         .as_str()
         .unwrap();
@@ -789,7 +789,48 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .error_for_status()?
         .json::<Value>()
         .await?;
-    assert_eq!(status["account_id"], "corrected");
+    assert_eq!(status["account_id"], "account-4");
+    // Wait for the quota provider to block the corrected account at 6% remaining.
+    let mut blocked = false;
+    for _ in 0..50 {
+        let status = client
+            .get(format!("{api}/runs/{run}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        if status["wakes"][0]["last_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("required=10%"))
+        {
+            blocked = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(blocked);
+    // A manual force must enqueue exactly one delivery despite the quota wait.
+    let forced = control(wake, "force", json!({}))
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(forced["state"], "WAKING");
+    assert!(
+        control(wake, "force", json!({}))
+            .await?
+            .status()
+            .is_client_error()
+    );
+    let forced_status = client
+        .get(format!("{api}/runs/{run}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(forced_status["wakes"][0]["attempts"], 1);
     let dismissed = control(&wake[..12], "dismiss", json!({}))
         .await?
         .error_for_status()?

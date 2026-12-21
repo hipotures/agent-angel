@@ -173,6 +173,19 @@ pub async fn control(db: &mut SqliteConnection, key: &str, action: &str, body: &
             close_wake(db, id).await?;
             Ok(json!({"wake_id":id,"run_id":run,"state":"ACKED"}))
         }
+        "force" => {
+            ensure!(
+                row.get::<&str, _>("state") == "WAITING_QUOTA",
+                "wake is not waiting for quota"
+            );
+            let queued = q("SELECT w.*,r.spec,r.agent_node_id FROM wakes w JOIN runs r ON r.id=w.run_id WHERE w.id=?")
+                .bind(id).fetch_one(&mut *db).await?;
+            ensure!(
+                dispatch(db, &queued).await?,
+                "wake cannot be sent now: account busy, drain active or agent node unavailable"
+            );
+            Ok(json!({"wake_id":id,"run_id":run,"state":"WAKING"}))
+        }
         "account" => {
             ensure!(
                 matches!(
@@ -212,7 +225,6 @@ pub async fn tick(h: &Hub) -> Result<()> {
         if !accounts.insert(account.clone()) {
             continue;
         }
-        let id: String = row.get("id");
         let spec: RunSpec = parse(row.get("spec"))?;
         let agent = spec.console.as_ref().map(|console| console.agent);
         let decision = h.quota.check_for_agent(&account, agent).await;
@@ -229,31 +241,40 @@ pub async fn tick(h: &Hub) -> Result<()> {
             continue;
         }
         let mut tx = h.db.begin().await?;
-        let node: String = row.get("agent_node_id");
-        let result=q(&format!("UPDATE wakes AS w SET state='WAKING',attempts=attempts+1,next_attempt_at=unixepoch()+120,last_error=NULL WHERE id=? AND account_id=? AND state='WAITING_QUOTA' AND NOT {HELD} AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND status='APPROVED')")).bind(&id).bind(&account).bind(&node).execute(&mut *tx).await?;
-        if result.rows_affected() == 1 {
-            let context = WakeContext {
-                run_id: spec.id,
-                cause: decode(row.get("event_type"))?,
-                memo_path: spec.memo_path,
-                summary_path: spec.session.session_dir.join(".a2/summary.txt"),
-            };
-            enqueue(
-                &mut tx,
-                &node,
-                &Command {
-                    command_id: CommandId::random(),
-                    run_id: spec.id,
-                    action: Action::WakeAgent {
-                        wake_id: decode(id.clone())?,
-                        context,
-                    },
-                },
-                Some(&id),
-            )
-            .await?;
-        }
+        dispatch(&mut tx, &row).await?;
         tx.commit().await?;
     }
     Ok(())
+}
+
+async fn dispatch(db: &mut SqliteConnection, row: &SqliteRow) -> Result<bool> {
+    let id: String = row.get("id");
+    let account: String = row.get("account_id");
+    let spec: RunSpec = parse(row.get("spec"))?;
+    let node: String = row.get("agent_node_id");
+    let result=q(&format!("UPDATE wakes AS w SET state='WAKING',attempts=attempts+1,next_attempt_at=unixepoch()+120,last_error=NULL WHERE id=? AND account_id=? AND state='WAITING_QUOTA' AND NOT {HELD} AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND status='APPROVED' AND last_seen_at>unixepoch()-90) AND NOT EXISTS(SELECT 1 FROM wakes b WHERE b.account_id=w.account_id AND b.state='WAKING')")).bind(&id).bind(&account).bind(&node).execute(&mut *db).await?;
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let context = WakeContext {
+        run_id: spec.id,
+        cause: decode(row.get("event_type"))?,
+        memo_path: spec.memo_path,
+        summary_path: spec.session.session_dir.join(".a2/summary.txt"),
+    };
+    enqueue(
+        db,
+        &node,
+        &Command {
+            command_id: CommandId::random(),
+            run_id: spec.id,
+            action: Action::WakeAgent {
+                wake_id: decode(id.clone())?,
+                context,
+            },
+        },
+        Some(&id),
+    )
+    .await?;
+    Ok(true)
 }

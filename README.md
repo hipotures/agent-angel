@@ -167,7 +167,8 @@ successful result and marks it as stale.
   link to open its timeline at the corresponding step. The back button restores
   the original selection, search filter and scroll position. In **Wakes → Details**,
   **Dismiss wake** closes an unacknowledged wake after confirmation. Queued wakes
-  also offer **Set account** in Wakes and run Details. The compact run
+  also offer **Set account** in Wakes and run Details. **Force wake** bypasses
+  the quota check for one delivery attempt after a usage limit warning. The compact run
   Details panel groups tags, alerts, memo, execution metadata and identifiers.
 
 ## Sessions and steps

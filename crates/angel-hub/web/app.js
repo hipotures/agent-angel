@@ -509,6 +509,11 @@ function wakeBanner(wake) {
     button.onclick=()=>editAccount(wake);
     actions.append(button);
   }
+  if (wake.state==='WAITING_QUOTA') {
+    const button=element('button','Force wake','tm-btn tm-btn--sm');
+    button.onclick=()=>forceWake(wake);
+    actions.append(button);
+  }
   if (wake.state!=='ACKED') {
     const button=element('button','Dismiss wake','tm-btn tm-btn--sm tm-btn--ghost');
     button.onclick=()=>dismissWake(wake);
@@ -635,10 +640,15 @@ async function changeWake(wake,action,body) {
     });
     const data=await response.json();
     if (!response.ok) throw Error(data.error || 'Wake operation failed');
-    setText($('#message'),action==='dismiss'?'Wake dismissed.':'Account updated.');
+    setText($('#message'),({dismiss:'Wake dismissed.',account:'Account updated.',force:'Forced wake queued for delivery.'})[action]);
     await refresh();
   } catch(error) {setText($('#message'),error.message || 'Wake operation failed');}
   finally {wakePending=false;}
+}
+async function forceWake(wake) {
+  if (wakePending || wake.state!=='WAITING_QUOTA') return;
+  if (await confirmDialog({title:'Force wake despite quota?',body:'Warning: the account is near its usage limit or its quota could not be verified. The agent may exhaust its limit during the next turn. This bypasses the 10% remaining quota requirement for one delivery attempt.'+(wake.last_error?' '+wake.last_error:''),
+      confirm:'Force wake',cancel:'Cancel',danger:true})) await changeWake(wake,'force',{});
 }
 async function dismissWake(wake) {
   if (wakePending || wake.state==='ACKED') return;
