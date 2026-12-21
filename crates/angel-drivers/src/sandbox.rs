@@ -18,29 +18,29 @@ fn supports_literal_scope_arguments() -> bool {
     })
 }
 
-// The MV installer writes an absolute, unquoted MV_SPOOL into its private
+// The Visualis installer writes an absolute, unquoted VISUALIS_SPOOL into its private
 // service environment. Read only that setting; never source the file or
 // propagate the source's authentication token into a workload.
-pub fn mv_spool(home: &Path) -> Result<Option<PathBuf>> {
-    let config = home.join(".config/machina-visualis/source.env");
+pub fn visualis_spool(home: &Path) -> Result<Option<PathBuf>> {
+    let config = home.join(".config/visualis/source.env");
     let content = match fs::read_to_string(&config) {
         Ok(content) => content,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(err(format!("MV source configuration: {e}"))),
+        Err(e) => return Err(err(format!("Visualis source configuration: {e}"))),
     };
     let mut values = content
         .lines()
-        .filter_map(|line| line.strip_prefix("MV_SPOOL="));
+        .filter_map(|line| line.strip_prefix("VISUALIS_SPOOL="));
     let value = values
         .next()
-        .ok_or(Error::Invalid("missing MV_SPOOL in source.env"))?;
+        .ok_or(Error::Invalid("missing VISUALIS_SPOOL in source.env"))?;
     let path = PathBuf::from(value);
     if values.next().is_some() || !path.is_absolute() || value.chars().any(char::is_control) {
-        return Err(Error::Invalid("MV_SPOOL must be one absolute path"));
+        return Err(Error::Invalid("VISUALIS_SPOOL must be one absolute path"));
     }
     let canonical = path
         .canonicalize()
-        .map_err(|e| err(format!("MV_SPOOL: {e}")))?;
+        .map_err(|e| err(format!("VISUALIS_SPOOL: {e}")))?;
     if canonical != path
         || !canonical.is_dir()
         || home.starts_with(&canonical)
@@ -65,7 +65,7 @@ pub fn mv_spool(home: &Path) -> Result<Option<PathBuf>> {
         .iter()
         .any(|d| canonical.starts_with(d) || Path::new(d).starts_with(&canonical))
     {
-        return Err(Error::Invalid("unsafe MV_SPOOL directory"));
+        return Err(Error::Invalid("unsafe VISUALIS_SPOOL directory"));
     }
     Ok(Some(canonical))
 }
@@ -185,16 +185,16 @@ impl SystemdBwrapDriver {
             argv.extend(["--setenv".into(), k, v]);
         }
         // Trusted CPU/GPU experiment profiles may publish directly into the
-        // installed MV source. The strict untrusted profile retains its own
+        // installed Visualis source. The strict untrusted profile retains its own
         // session-only writable filesystem.
         if p.seccomp == "none"
-            && let Some(spool) = mv_spool(home)?
+            && let Some(spool) = visualis_spool(home)?
         {
             let path = spool
                 .to_str()
-                .ok_or(Error::Invalid("MV_SPOOL path"))?
+                .ok_or(Error::Invalid("VISUALIS_SPOOL path"))?
                 .to_owned();
-            argv.extend(["--setenv".into(), "MV_SPOOL".into(), path.clone()]);
+            argv.extend(["--setenv".into(), "VISUALIS_SPOOL".into(), path.clone()]);
             // A spool already inside the session is visible via its bind.
             if !spool.starts_with(&dir) {
                 argv.extend(["--bind".into(), path.clone(), path]);
@@ -261,10 +261,10 @@ impl SandboxDriver for SystemdBwrapDriver {
                 format!("test {} -e /dev/nvidiactl", if p.gpu { "" } else { "!" }),
             ),
         ];
-        if p.seccomp == "none" && mv_spool(&home)?.is_some() {
+        if p.seccomp == "none" && visualis_spool(&home)?.is_some() {
             tests.push((
-                "mv-spool",
-                "test -n \"$MV_SPOOL\" && test -d \"$MV_SPOOL\" && test -w \"$MV_SPOOL\" && test -z \"${MV_SOURCE_TOKEN+x}\"".into(),
+                "visualis-spool",
+                "test -n \"$VISUALIS_SPOOL\" && test -d \"$VISUALIS_SPOOL\" && test -w \"$VISUALIS_SPOOL\" && test -z \"${VISUALIS_SOURCE_TOKEN+x}\"".into(),
             ));
         }
         if !p.network {
@@ -320,15 +320,15 @@ mod tests {
             let root = std::env::temp_dir().join(RunId::random().to_string());
             let home = root.join("home");
             let session = root.join("session");
-            let spool = home.join(".local/share/machina-visualis/spool");
-            let config = home.join(".config/machina-visualis/source.env");
+            let spool = home.join(".local/share/visualis/spool");
+            let config = home.join(".config/visualis/source.env");
             for path in [&session, &spool, config.parent().unwrap()] {
                 fs::create_dir_all(path).unwrap();
             }
             fs::write(
                 &config,
                 format!(
-                    "MV_SPOOL={}\nMV_SOURCE_TOKEN=test-private-token\n",
+                    "VISUALIS_SPOOL={}\nVISUALIS_SOURCE_TOKEN=test-private-token\n",
                     spool.display()
                 ),
             )
@@ -375,51 +375,57 @@ mod tests {
     }
 
     #[test]
-    fn mv_spool_bind_is_limited_to_trusted_workloads() {
+    fn visualis_spool_bind_is_limited_to_trusted_workloads() {
         let f = Fixture::new();
         let path = f.spool.to_str().unwrap();
         let argv = f.command("none").unwrap().argv;
         assert!(argv.windows(3).any(|w| w == ["--bind", path, path]));
-        assert!(argv.windows(3).any(|w| w == ["--setenv", "MV_SPOOL", path]));
+        assert!(
+            argv.windows(3)
+                .any(|w| w == ["--setenv", "VISUALIS_SPOOL", path])
+        );
         assert!(
             !argv
                 .iter()
                 .any(|v| v.contains("test-private-token") || v == f.config.to_str().unwrap())
         );
         let argv = f.command("strict-cpu").unwrap().argv;
-        assert!(!argv.iter().any(|v| v == "MV_SPOOL" || v == path));
+        assert!(!argv.iter().any(|v| v == "VISUALIS_SPOOL" || v == path));
         fs::remove_file(&f.config).unwrap();
         assert!(
             !f.command("none")
                 .unwrap()
                 .argv
                 .iter()
-                .any(|v| v == "MV_SPOOL")
+                .any(|v| v == "VISUALIS_SPOOL")
         );
     }
 
     #[test]
-    fn mv_spool_rejects_sensitive_and_ambiguous_paths() {
+    fn visualis_spool_rejects_sensitive_and_ambiguous_paths() {
         let f = Fixture::new();
         for path in [&f.home, f.config.parent().unwrap(), Path::new("/tmp")] {
-            fs::write(&f.config, format!("MV_SPOOL={}\n", path.display())).unwrap();
+            fs::write(&f.config, format!("VISUALIS_SPOOL={}\n", path.display())).unwrap();
             assert!(f.command("none").is_err());
         }
         fs::write(
             &f.config,
-            format!("MV_SPOOL={0}\nMV_SPOOL={0}\n", f.spool.display()),
+            format!(
+                "VISUALIS_SPOOL={0}\nVISUALIS_SPOOL={0}\n",
+                f.spool.display()
+            ),
         )
         .unwrap();
         assert!(f.command("none").is_err());
         let link = f.home.join("spool-link");
         std::os::unix::fs::symlink(&f.spool, &link).unwrap();
-        fs::write(&f.config, format!("MV_SPOOL={}\n", link.display())).unwrap();
+        fs::write(&f.config, format!("VISUALIS_SPOOL={}\n", link.display())).unwrap();
         assert!(f.command("none").is_err());
     }
 
     #[test]
     #[ignore = "requires systemd user manager, bubblewrap and user namespaces on Linux"]
-    fn mv_spool_live_bind() {
+    fn visualis_spool_live_bind() {
         let f = Fixture::new();
         for seccomp in ["none", "strict-cpu"] {
             let cmd = f.command(seccomp).unwrap();
@@ -427,13 +433,13 @@ mod tests {
             // Exercise the actual systemd scope and bwrap arguments, replacing
             // only the CLI resource-limit shim with a test shell.
             let script = if seccomp == "none" {
-                "inside=ok; test \"${inside}\" = ok && test -z \"${MV_SOURCE_TOKEN+x}\" && test ! -e \"$1\" && mkdir \"$MV_SPOOL/test-experiment\" && printf sample > \"$MV_SPOOL/test-experiment/pending.json\""
+                "inside=ok; test \"${inside}\" = ok && test -z \"${VISUALIS_SOURCE_TOKEN+x}\" && test ! -e \"$1\" && mkdir \"$VISUALIS_SPOOL/test-experiment\" && printf sample > \"$VISUALIS_SPOOL/test-experiment/pending.json\""
             } else {
-                "test -z \"${MV_SPOOL+x}\" && test ! -e \"$1\" && test ! -e \"$2\""
+                "test -z \"${VISUALIS_SPOOL+x}\" && test ! -e \"$1\" && test ! -e \"$2\""
             };
             let output = Command::new(&cmd.argv[0])
                 .args(&cmd.argv[1..=end])
-                .env("MV_SOURCE_TOKEN", "test-host-token")
+                .env("VISUALIS_SOURCE_TOKEN", "test-host-token")
                 .args([
                     "sh",
                     "-c",

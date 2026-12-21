@@ -86,14 +86,14 @@ Report the same cause to independent telemetry when supported.
 
 ## Independent telemetry
 
-On nodes with Machina Visualis installed, `cpu-strict` and `gpu-session` runners also receive `MV_SPOOL` pointing to the writable global source spool. Discover the host path with `machina-visualis spool` and use the `MV_SPOOL` environment variable in the runner for live publication. A producer can publish without enabling networking. The `eval-untrusted` profile and nodes without an MV installation can use a spool inside the session directory. Validate live access with `a2 doctor --verify-sandbox`.
+On nodes with Visualis installed, `cpu-strict` and `gpu-session` runners also receive `VISUALIS_SPOOL` pointing to the writable global source spool. Discover the host path with `visualis spool` and use the `VISUALIS_SPOOL` environment variable in the runner for live publication. A producer can publish without enabling networking. The `eval-untrusted` profile and nodes without a Visualis installation can use a spool inside the session directory. Validate live access with `a2 doctor --verify-sandbox`.
 
-The runner receives `A2_SESSION` and `A2_RUN_ID`. If the study also uses the experiment-telemetry skill, set the Machina Visualis definition's `session.id` to the exact `A2_SESSION` value. Keep the session title and group metadata consistent across definitions. Follow the telemetry skill for experiment IDs. A resumed run can keep its experiment ID while Agent Angel allocates another run ID. Neither service needs access to the other's database or code. For rejection alerts, either use `A2_RUN_ID` as the experiment ID or atomically write `.a2/mv-experiment` in the session directory before publishing, with one line containing the current `A2_RUN_ID`, a space, and the actual experiment ID. Refresh this registration on resume. The node checks the source journal for retained files and emits a one-time `TELEMETRY_REJECTED` warning without pausing or stopping the run. Wake preferences apply. Follow the telemetry skill's isolated spool preflight before submission.
+The runner receives `A2_SESSION` and `A2_RUN_ID`. If the study also uses the `visualis` skill, set the Visualis definition's `session.id` to the exact `A2_SESSION` value. Keep the session title and group metadata consistent across definitions. Follow the `visualis` skill for experiment IDs. A resumed run can keep its experiment ID while Agent Angel allocates another run ID. Neither service needs access to the other's database or code. For rejection alerts, either use `A2_RUN_ID` as the experiment ID or atomically write `.a2/mv-experiment` in the session directory before publishing, with one line containing the current `A2_RUN_ID`, a space, and the actual experiment ID. Refresh this registration on resume. The node checks the source journal for retained files and emits a one-time `TELEMETRY_REJECTED` warning without pausing or stopping the run. Wake preferences apply. Follow the `visualis` skill's isolated spool preflight before submission.
 
 ## Recover from alerts
 
 `TELEMETRY_UNAVAILABLE` indicates five minutes of missing systemd/CPU/GPU
-readings or failure of the configured Machina Visualis source health check
+readings or failure of the configured Visualis source health check
 for a telemetry-enabled run. Inspect the reported source and error, recover
 the sensor or service, and acknowledge after recording the action. The run
 continues during the outage. Do not infer completion or inactivity from missing

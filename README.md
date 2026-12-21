@@ -285,7 +285,7 @@ resolve duplicates. The database cannot recover missing titles or digests.
 
 The runner receives the session name in `A2_SESSION` and the run ID in
 `A2_RUN_ID`. A telemetry producer can use the session name as `session.id`
-in Machina Visualis. The producer assigns its own `experiment_id` according to
+in Visualis. The producer assigns its own `experiment_id` according to
 the telemetry protocol. The services can operate independently without sharing
 a database, libraries or API calls. See the node telemetry section below for
 correlating an experiment with a run and receiving rejection alerts.
@@ -452,21 +452,22 @@ Uncomment `progress` in the profile if the runner updates the file named by
 of the collector socket. The runner receives it as `A2_PROGRESS_SOCKET`.
 The collector confirms progress by updating `.a2/heartbeat`. With networking
 enabled, set `kind="http"` and `url` to track changes in the JSON `heartbeat`
-field. The mv-source `/health` endpoint reports telemetry availability only.
+field. The visualis-source `/health` endpoint reports telemetry availability only.
 
-### Machina Visualis telemetry
+### Visualis telemetry
 
-On a node with Machina Visualis installed, a2 reads `MV_SPOOL` from
-`~/.config/machina-visualis/source.env`. Trusted CPU/GPU workloads receive
-that absolute path in `MV_SPOOL` and a writable bind of the spool at the same
-path inside bwrap. The installed mv-source can collect measurements as soon
+On a node with [Visualis](https://github.com/hipotures/visualis) installed,
+a2 reads `VISUALIS_SPOOL` from
+`~/.config/visualis/source.env`. Trusted CPU/GPU workloads receive
+that absolute path in `VISUALIS_SPOOL` and a writable bind of the spool at the same
+path inside bwrap. The installed visualis-source can collect measurements as soon
 as the runner publishes them, including with networking disabled. The spool
 is shared producer storage; the `eval-untrusted` profile has no access to it.
 The service configuration and source token stay outside the sandbox. Without
-a local MV installation, use a spool inside the session directory.
+a local Visualis installation, use a spool inside the session directory.
 `a2 doctor --verify-sandbox` checks the configured mount when available.
 
-The node checks the local mv-source user journal every 30 seconds for retained
+The node checks the local visualis-source user journal every 30 seconds for retained
 measurement files associated with the running experiment, since that run
 started. The default experiment ID is the value of `A2_RUN_ID`. If the producer
 uses a different experiment ID (including after a resume), it should atomically
@@ -481,11 +482,11 @@ logged rejection are outside this check.
 The node also checks resource telemetry every 30 seconds. If the systemd
 scope information, cgroup CPU accounting, or required GPU NVML readings are
 unavailable for five continuous minutes, it raises `TELEMETRY_UNAVAILABLE`.
-For a run publishing Machina Visualis telemetry (its run-scoped registration
+For a run publishing Visualis telemetry (its run-scoped registration
 or experiment spool directory identifies it), failure of the configured
 `metrics_url` health endpoint raises the same advisory after five minutes.
 With the default `http://127.0.0.1:8790/health` setting, the node reads
-`MV_SOURCE_BIND` from the local Machina Visualis configuration for each check.
+`VISUALIS_SOURCE_BIND` from the local Visualis configuration for each check.
 Wildcard listeners are checked via the corresponding loopback address, and
 specific listeners are checked at their configured address and port. Custom
 `metrics_url` values override automatic discovery.

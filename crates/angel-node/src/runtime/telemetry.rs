@@ -7,22 +7,22 @@ pub(super) fn health_url(configured: &str, home: &Path) -> Result<String> {
     if configured != DEFAULT_HEALTH_URL {
         return Ok(configured.to_owned());
     }
-    let path = home.join(".config/machina-visualis/source.env");
+    let path = home.join(".config/visualis/source.env");
     let config = match fs::read_to_string(path) {
         Ok(config) => config,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(configured.to_owned()),
-        Err(e) => return Err(e).context("read Machina Visualis source configuration"),
+        Err(e) => return Err(e).context("read Visualis source configuration"),
     };
     let mut bindings = config
         .lines()
-        .filter_map(|line| line.strip_prefix("MV_SOURCE_BIND="));
+        .filter_map(|line| line.strip_prefix("VISUALIS_SOURCE_BIND="));
     let mut addr: std::net::SocketAddr = bindings
         .next()
         .and_then(|value| value.parse().ok())
-        .context("invalid MV_SOURCE_BIND")?;
+        .context("invalid VISUALIS_SOURCE_BIND")?;
     ensure!(
         bindings.next().is_none() && addr.port() != 0,
-        "invalid MV_SOURCE_BIND"
+        "invalid VISUALIS_SOURCE_BIND"
     );
     if addr.ip().is_unspecified() {
         addr.set_ip(if addr.is_ipv4() {
@@ -52,9 +52,9 @@ fn registered_experiment(r: &Record) -> Option<String> {
     registered_id(r.spec.id, &registered)
 }
 
-pub(super) fn uses_machina_visualis(r: &Record) -> bool {
+pub(super) fn uses_visualis(r: &Record) -> bool {
     registered_experiment(r).is_some()
-        || mv_spool(&home())
+        || visualis_spool(&home())
             .ok()
             .flatten()
             .is_some_and(|spool| spool.join(r.spec.id.to_string()).is_dir())
@@ -151,7 +151,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn rejection_pattern(pending: &Path) -> String {
-    // mv-source prints the path with Rust's Debug escaping. Escape regex syntax
+    // visualis-source prints the path with Rust's Debug escaping. Escape regex syntax
     // separately so a sibling experiment or a path containing punctuation cannot match.
     let quoted = format!("{pending:?}");
     let prefix = format!("retained {}/", quoted.trim_end_matches('"'));
@@ -167,7 +167,7 @@ fn rejection_pattern(pending: &Path) -> String {
 }
 
 pub(super) async fn rejection(r: &Record) -> Option<ProbeReport> {
-    let spool = mv_spool(&home()).ok()??;
+    let spool = visualis_spool(&home()).ok()??;
     let experiment = registered_experiment(r).unwrap_or_else(|| r.spec.id.to_string());
     let pending = spool.join(&experiment).join("pending");
     if !pending.is_dir() {
@@ -180,7 +180,7 @@ pub(super) async fn rejection(r: &Record) -> Option<ProbeReport> {
             .args([
                 "--user",
                 "-u",
-                "mv-source.service",
+                "visualis-source.service",
                 "--since",
                 &since,
                 "--grep",
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn health_url_follows_source_listener() {
         let home = env::temp_dir().join(EventId::random().to_string());
-        let config = home.join(".config/machina-visualis/source.env");
+        let config = home.join(".config/visualis/source.env");
         fs::create_dir_all(config.parent().unwrap()).unwrap();
         assert_eq!(
             health_url(DEFAULT_HEALTH_URL, &home).unwrap(),
@@ -235,14 +235,14 @@ mod tests {
             ("[::]:8790", "http://[::1]:8790/health"),
             ("[fd00::1]:8790", "http://[fd00::1]:8790/health"),
         ] {
-            fs::write(&config, format!("MV_SOURCE_BIND={binding}\n")).unwrap();
+            fs::write(&config, format!("VISUALIS_SOURCE_BIND={binding}\n")).unwrap();
             assert_eq!(health_url(DEFAULT_HEALTH_URL, &home).unwrap(), expected);
         }
         assert_eq!(
             health_url("http://custom/health", &home).unwrap(),
             "http://custom/health"
         );
-        fs::write(&config, "MV_SOURCE_BIND=invalid\n").unwrap();
+        fs::write(&config, "VISUALIS_SOURCE_BIND=invalid\n").unwrap();
         assert!(health_url(DEFAULT_HEALTH_URL, &home).is_err());
         fs::remove_dir_all(home).unwrap();
     }

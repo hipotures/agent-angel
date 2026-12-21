@@ -645,8 +645,8 @@ async fn monitor(
     let mut progress_value = None;
     let mut resource_availability =
         telemetry::Availability::load(dir(id).join("resource-outage.json"));
-    let mut mv_availability = telemetry::Availability::load(dir(id).join("mv-outage.json"));
-    let mut publishes_mv = mv_availability.has_outage();
+    let mut visualis_availability = telemetry::Availability::load(dir(id).join("mv-outage.json"));
+    let mut publishes_visualis = visualis_availability.has_outage();
     let mut last = None;
     let exit = loop {
         if let Some(task) = wait.as_mut() {
@@ -863,15 +863,15 @@ async fn monitor(
                     Err(e) => json!({"mv_source":e.to_string()}),
                 };
                 metrics["mv_source"] = json!(errors == json!({}));
-                publishes_mv |= p.seccomp == "none" && telemetry::uses_machina_visualis(&r);
-                if publishes_mv
+                publishes_visualis |= p.seccomp == "none" && telemetry::uses_visualis(&r);
+                if publishes_visualis
                     && let Some((event_id, report)) =
-                        mv_availability.observe(now(), "machina-visualis", &errors)
+                        visualis_availability.observe(now(), "visualis", &errors)
                 {
                     metrics["mv_telemetry"] = report.details_json.clone();
                     let _ = summary(&r, &report.code, &metrics, peak);
                     match n.emit_with_id(event_id, EventBody::Alert { run_id: id, report }) {
-                        Ok(()) => mv_availability.mark_reported(),
+                        Ok(()) => visualis_availability.mark_reported(),
                         Err(e) => eprintln!("telemetry alert: {e}"),
                     }
                 }
