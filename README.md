@@ -484,6 +484,11 @@ unavailable for five continuous minutes, it raises `TELEMETRY_UNAVAILABLE`.
 For a run publishing Machina Visualis telemetry (its run-scoped registration
 or experiment spool directory identifies it), failure of the configured
 `metrics_url` health endpoint raises the same advisory after five minutes.
+With the default `http://127.0.0.1:8790/health` setting, the node reads
+`MV_SOURCE_BIND` from the local Machina Visualis configuration for each check.
+Wildcard listeners are checked via the corresponding loopback address, and
+specific listeners are checked at their configured address and port. Custom
+`metrics_url` values override automatic discovery.
 Each source emits one advisory per outage, rearmed by a healthy sample.
 Outage records survive daemon restarts. Usual wake preferences apply and the
 advisory does not request pause or stop. The local health endpoint checks the

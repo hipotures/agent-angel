@@ -849,15 +849,18 @@ async fn monitor(
                 }
             }
             if let Some(url) = &n.c.metrics_url {
-                let result = reqwest::Client::new()
-                    .get(url)
-                    .timeout(Duration::from_secs(2))
-                    .send()
-                    .await;
-                let errors = match result {
-                    Ok(response) if response.status().is_success() => json!({}),
-                    Ok(response) => json!({"mv_source":format!("HTTP {}", response.status())}),
-                    Err(e) => json!({"mv_source":e.without_url().to_string()}),
+                let errors = match telemetry::health_url(url, &home()) {
+                    Ok(url) => match reqwest::Client::new()
+                        .get(url)
+                        .timeout(Duration::from_secs(2))
+                        .send()
+                        .await
+                    {
+                        Ok(response) if response.status().is_success() => json!({}),
+                        Ok(response) => json!({"mv_source":format!("HTTP {}", response.status())}),
+                        Err(e) => json!({"mv_source":e.without_url().to_string()}),
+                    },
+                    Err(e) => json!({"mv_source":e.to_string()}),
                 };
                 metrics["mv_source"] = json!(errors == json!({}));
                 publishes_mv |= p.seccomp == "none" && telemetry::uses_machina_visualis(&r);

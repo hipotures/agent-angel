@@ -1,6 +1,39 @@
 //! Monitor telemetry availability and correlate source rejections with a run.
 use super::*;
 
+const DEFAULT_HEALTH_URL: &str = "http://127.0.0.1:8790/health";
+
+pub(super) fn health_url(configured: &str, home: &Path) -> Result<String> {
+    if configured != DEFAULT_HEALTH_URL {
+        return Ok(configured.to_owned());
+    }
+    let path = home.join(".config/machina-visualis/source.env");
+    let config = match fs::read_to_string(path) {
+        Ok(config) => config,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(configured.to_owned()),
+        Err(e) => return Err(e).context("read Machina Visualis source configuration"),
+    };
+    let mut bindings = config
+        .lines()
+        .filter_map(|line| line.strip_prefix("MV_SOURCE_BIND="));
+    let mut addr: std::net::SocketAddr = bindings
+        .next()
+        .and_then(|value| value.parse().ok())
+        .context("invalid MV_SOURCE_BIND")?;
+    ensure!(
+        bindings.next().is_none() && addr.port() != 0,
+        "invalid MV_SOURCE_BIND"
+    );
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    Ok(format!("http://{addr}/health"))
+}
+
 fn registered_id(run_id: RunId, registration: &str) -> Option<String> {
     let run = run_id.to_string();
     let fields: Vec<_> = registration.split_whitespace().collect();
@@ -186,6 +219,33 @@ pub(super) async fn rejection(r: &Record) -> Option<ProbeReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_url_follows_source_listener() {
+        let home = env::temp_dir().join(EventId::random().to_string());
+        let config = home.join(".config/machina-visualis/source.env");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        assert_eq!(
+            health_url(DEFAULT_HEALTH_URL, &home).unwrap(),
+            DEFAULT_HEALTH_URL
+        );
+        for (binding, expected) in [
+            ("192.168.100.215:8790", "http://192.168.100.215:8790/health"),
+            ("0.0.0.0:8888", "http://127.0.0.1:8888/health"),
+            ("[::]:8790", "http://[::1]:8790/health"),
+            ("[fd00::1]:8790", "http://[fd00::1]:8790/health"),
+        ] {
+            fs::write(&config, format!("MV_SOURCE_BIND={binding}\n")).unwrap();
+            assert_eq!(health_url(DEFAULT_HEALTH_URL, &home).unwrap(), expected);
+        }
+        assert_eq!(
+            health_url("http://custom/health", &home).unwrap(),
+            "http://custom/health"
+        );
+        fs::write(&config, "MV_SOURCE_BIND=invalid\n").unwrap();
+        assert!(health_url(DEFAULT_HEALTH_URL, &home).is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn registration_is_run_scoped() {
