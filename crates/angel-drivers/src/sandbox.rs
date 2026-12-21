@@ -21,7 +21,7 @@ fn supports_literal_scope_arguments() -> bool {
 // The MV installer writes an absolute, unquoted MV_SPOOL into its private
 // service environment. Read only that setting; never source the file or
 // propagate the source's authentication token into a workload.
-fn mv_spool(home: &Path) -> Result<Option<PathBuf>> {
+pub fn mv_spool(home: &Path) -> Result<Option<PathBuf>> {
     let config = home.join(".config/machina-visualis/source.env");
     let content = match fs::read_to_string(&config) {
         Ok(content) => content,

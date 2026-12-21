@@ -19,6 +19,7 @@ use tokio::{
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 mod memo;
+mod telemetry;
 pub const DEFAULT: &str = include_str!("node.toml");
 #[derive(Deserialize)]
 pub struct Config {
@@ -153,10 +154,13 @@ struct Node {
 }
 impl Node {
     fn emit(&self, payload: EventBody) -> Result<()> {
+        self.emit_with_id(EventId::random(), payload)
+    }
+    fn emit_with_id(&self, event_id: EventId, payload: EventBody) -> Result<()> {
         let _g = self.lock.lock().unwrap();
         let e = Event {
             node_id: self.id,
-            event_id: EventId::random(),
+            event_id,
             created_at_ms: now(),
             payload,
         };
@@ -590,6 +594,13 @@ async fn monitor(
     let mut metrics = json!({});
     let mut peak = 0;
     let mut alarms = HashSet::new();
+    let telemetry_marker = dir(id).join("telemetry-rejected");
+    let mut telemetry_reported = telemetry_marker.is_file();
+    if let Ok(bytes) = fs::read(&telemetry_marker)
+        && let Ok(details) = serde_json::from_slice::<Value>(&bytes)
+    {
+        metrics["telemetry_rejected"] = details;
+    }
     let gpu = GpuNvmlProbe::default();
     let mut failure = None;
     let mut xid = if p.gpu { Some(xid_events()) } else { None };
@@ -735,6 +746,26 @@ async fn monitor(
             }
             if !danger {
                 let _ = fs::remove_file(dir(id).join("unsafe"));
+            }
+            if p.seccomp == "none"
+                && !telemetry_reported
+                && let Some(report) = telemetry::rejection(&r).await
+            {
+                metrics["telemetry_rejected"] = report.details_json.clone();
+                let _ = summary(&r, &report.code, &metrics, peak);
+                // Reserve the run UUID as the event ID for its one telemetry alert.
+                // Hub deduplication also covers crashes between emit and marker.
+                match n.emit_with_id(EventId(id.0), EventBody::Alert { run_id: id, report }) {
+                    Ok(()) => {
+                        telemetry_reported = true;
+                        if let Err(e) =
+                            atomic(&telemetry_marker, &to_vec(&metrics["telemetry_rejected"])?)
+                        {
+                            eprintln!("telemetry alert marker: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("telemetry alert: {e}"),
+                }
             }
             if let Some(url) = &n.c.metrics_url {
                 metrics["mv_source"] = json!(

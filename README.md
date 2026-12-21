@@ -280,7 +280,8 @@ The runner receives the session name in `A2_SESSION` and the run ID in
 `A2_RUN_ID`. A telemetry producer can use the session name as `session.id`
 in Machina Visualis. The producer assigns its own `experiment_id` according to
 the telemetry protocol. The services can operate independently without sharing
-a database, libraries or API calls.
+a database, libraries or API calls. See the node telemetry section below for
+correlating an experiment with a run and receiving rejection alerts.
 
 Set `A2_DASHBOARD_URL` on the Hub to a template such as
 `https://charts.example/s/{session}` to add an external link to the timeline.
@@ -457,6 +458,18 @@ is shared producer storage; the `eval-untrusted` profile has no access to it.
 The service configuration and source token stay outside the sandbox. Without
 a local MV installation, use a spool inside the session directory.
 `a2 doctor --verify-sandbox` checks the configured mount when available.
+
+The node checks the local mv-source user journal every 30 seconds for retained
+measurement files associated with the running experiment, since that run
+started. The default experiment ID is the value of `A2_RUN_ID`. If the producer
+uses a different experiment ID (including after a resume), it should atomically
+write `.a2/mv-experiment` in its session directory with a single line containing
+`A2_RUN_ID`, a space, and the actual experiment ID before publishing telemetry.
+The node ignores registrations for previous runs. It sends at most one
+`TELEMETRY_REJECTED` warning per run, with the source diagnostic in the Hub event
+and summary. Usual wake preferences apply. The warning never pauses or stops
+computation. Source journal access is required; delivery delays without a
+logged rejection are outside this check.
 
 
 | Resource | Alert threshold | Stop threshold |
