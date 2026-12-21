@@ -498,11 +498,20 @@ function alertBox(title,body,tone) {
   box.append(icon,content);
   return {box,content};
 }
+function wakeError(wake) {
+  const error=wake.last_error || '';
+  // Older Hub versions stored Rust's debug representation of quota values.
+  const legacy=error.match(/^quota unavailable: remaining 5h=(?:Some\(([^)]+)\)|None)%, weekly=(?:Some\(([^)]+)\)|None)%, required=10%, provider retry_after=(?:Some\((\d+)\)|None)s; recheck in (\d+)s$/);
+  if (!legacy) return error;
+  const percent=value=>Number.isFinite(Number(value))?Number(value).toFixed(2)+'%':'unknown';
+  const [,fiveHour,weekly,provider,recheck]=legacy;
+  return 'Quota unavailable · remaining 5h: '+percent(fiveHour)+', weekly: '+percent(weekly)+' · required: 10%'+(provider?', provider retry after '+provider+'s':'')+' · recheck in '+recheck+'s';
+}
 function wakeBanner(wake) {
   const tone=['WAITING_QUOTA','HELD'].includes(wake.state)?'warning':'neutral';
   const {box,content}=alertBox('Wake · '+wake.state,'event: '+wake.event_type+' · attempts: '+wake.attempts,tone);
   const actions=element('div','','row');
-  if (wake.last_error) content.append(element('p',wake.last_error,'tm-mono tm-wrap-anywhere'));
+  if (wake.last_error) content.append(element('p',wakeError(wake),'tm-mono tm-wrap-anywhere'));
   if (wake.next_attempt_at && wake.state!=='ACKED') content.append(element('div','Next attempt: '+date(wake.next_attempt_at),'tm-meta tm-mono'));
   if (['WAITING_QUOTA','HELD','READY_TO_WAKE'].includes(wake.state)) {
     const button=element('button','Set account','tm-btn tm-btn--sm');
@@ -647,7 +656,7 @@ async function changeWake(wake,action,body) {
 }
 async function forceWake(wake) {
   if (wakePending || wake.state!=='WAITING_QUOTA') return;
-  if (await confirmDialog({title:'Force wake despite quota?',body:'Warning: the account is near its usage limit or its quota could not be verified. The agent may exhaust its limit during the next turn. This bypasses the 10% remaining quota requirement for one delivery attempt.'+(wake.last_error?' '+wake.last_error:''),
+  if (await confirmDialog({title:'Force wake despite quota?',body:'Warning: the account is near its usage limit or its quota could not be verified. The agent may exhaust its limit during the next turn. This bypasses the 10% remaining quota requirement for one delivery attempt.'+(wake.last_error?' '+wakeError(wake):''),
       confirm:'Force wake',cancel:'Cancel',danger:true})) await changeWake(wake,'force',{});
 }
 async function dismissWake(wake) {
@@ -912,7 +921,7 @@ function drawList() {
     if (view==='nodes') rowCell(row,date(record.last_seen_at),'tm-mono');
     if (view==='sessions') rowCell(row,record.run_count,'tm-num');
     if (view==='runs') rowCell(row,date(record.started_at),'tm-mono');
-    if (view==='wakes') {rowCell(row,record.last_error || record.event_type);rowCell(row,record.attempts,'tm-num');}
+    if (view==='wakes') {rowCell(row,wakeError(record) || record.event_type);rowCell(row,record.attempts,'tm-num');}
     if (view!=='nodes') {
       const tags=rowCell(row,'');
       tags.append(...tagsOf(record).map(tagChip));

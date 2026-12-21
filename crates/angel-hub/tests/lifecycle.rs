@@ -802,7 +802,9 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             .await?;
         if status["wakes"][0]["last_error"]
             .as_str()
-            .is_some_and(|error| error.contains("required=10%"))
+            .is_some_and(|error| {
+                error.contains("remaining 5h: 6.00%, weekly: 32.00% · required: 10%")
+            })
         {
             blocked = true;
             break;

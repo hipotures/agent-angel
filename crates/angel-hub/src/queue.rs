@@ -231,10 +231,21 @@ pub async fn tick(h: &Hub) -> Result<()> {
         if !decision.as_ref().is_ok_and(angel_hub::quota_ready) {
             let retry = angel_hub::quota_retry_secs(decision.as_ref().ok());
             let reason = match decision {
-                Ok(d) => format!(
-                    "quota unavailable: remaining 5h={:?}%, weekly={:?}%, required=10%, provider retry_after={:?}s; recheck in {retry}s",
-                    d.remaining_5h_pct, d.remaining_weekly_pct, d.retry_after_secs
-                ),
+                Ok(d) => {
+                    let percent = |value: Option<f64>| {
+                        value
+                            .filter(|n| n.is_finite())
+                            .map_or_else(|| "unknown".into(), |n| format!("{n:.2}%"))
+                    };
+                    let provider_retry = d.retry_after_secs.map_or_else(String::new, |secs| {
+                        format!(", provider retry after {secs}s")
+                    });
+                    format!(
+                        "Quota unavailable · remaining 5h: {}, weekly: {} · required: 10%{provider_retry} · recheck in {retry}s",
+                        percent(d.remaining_5h_pct),
+                        percent(d.remaining_weekly_pct)
+                    )
+                }
                 Err(e) => format!("{e}; recheck in {retry}s"),
             };
             q("UPDATE wakes SET last_error=?,next_attempt_at=unixepoch()+? WHERE account_id=? AND state='WAITING_QUOTA' AND run_id IN (SELECT id FROM runs WHERE json_extract(spec,'$.console.agent') IS ?)").bind(reason).bind(retry as i64).bind(&account).bind(agent.map(label)).execute(&h.db).await?;
