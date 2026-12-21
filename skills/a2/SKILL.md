@@ -53,6 +53,11 @@ Check each submission response for `is_test: true` (JSON path `data.is_test`). I
 
 ## Recover queued wakes
 
+Wake-enabled Herdr submissions bind to the calling pane's unique label. A2
+assigns a label such as `a2-codex-12345678-abc` when needed. Keep that label across
+research sessions. If the pane is recreated, restore the same label and agent
+type. The Hub retries delivery when the pane is missing or its label is ambiguous.
+
 If `a2 ack RUN_ID` returns `no wake`, check `a2 --json wakes` for the
 pending wake, its state, account and `last_error`. HTTP quota errors
 include the resolved request path.

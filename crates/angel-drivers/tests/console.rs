@@ -224,3 +224,92 @@ esac
     fs::remove_dir_all(dir).unwrap();
     assert!(output.status.success(), "{:?}", output);
 }
+
+#[test]
+fn herdr_wakes_recreated_pane_by_label() {
+    if let Some(dir) = std::env::var_os("A2_PANE_LABEL_TEST_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let driver = Terminal::new("herdr").unwrap();
+                let original = ConsoleRef {
+                    driver: "herdr".into(),
+                    target: "w1:p1".into(),
+                    agent: AgentType::Antigravity,
+                    account_id: "test".into(),
+                };
+                let mut first = original.clone();
+                driver.bind_pane(&mut first).await.unwrap();
+                assert!(first.target.starts_with("label:a2-agy-"));
+                let mut second = original;
+                driver.bind_pane(&mut second).await.unwrap();
+                assert_eq!(first, second);
+
+                fs::write(dir.join("pane"), "w2:p9").unwrap();
+                assert!(driver.is_alive(&first).await.unwrap());
+                driver.guarded(&first, "wake message").await.unwrap();
+                assert_eq!(
+                    fs::read_to_string(dir.join("delivered")).unwrap(),
+                    "w2:p9\n"
+                );
+
+                fs::write(dir.join("duplicate"), "").unwrap();
+                assert!(driver.guarded(&first, "duplicate").await.is_err());
+                let mut recreated = ConsoleRef {
+                    target: "w2:p9".into(),
+                    ..first.clone()
+                };
+                assert!(driver.bind_pane(&mut recreated).await.is_err());
+                fs::remove_file(dir.join("duplicate")).unwrap();
+                fs::write(dir.join("label"), "other-agent").unwrap();
+                assert!(driver.guarded(&first, "missing").await.is_err());
+                driver.bind_pane(&mut recreated).await.unwrap();
+                assert_eq!(recreated.target, "label:other-agent");
+                assert_eq!(
+                    fs::read_to_string(dir.join("delivered")).unwrap(),
+                    "w2:p9\n"
+                );
+            });
+        return;
+    }
+    let dir = std::env::temp_dir().join(RunId::random().to_string());
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("pane"), "w1:p1").unwrap();
+    fs::write(dir.join("label"), "").unwrap();
+    let script = dir.join("herdr");
+    fs::write(&script, r#"#!/bin/sh
+dir="$A2_PANE_LABEL_TEST_DIR"
+pane=$(cat "$dir/pane")
+label=$(cat "$dir/label")
+case "$1 $2" in
+  'pane list')
+    printf '{"result":{"panes":[{"pane_id":"%s","label":"%s"}' "$pane" "$label"
+    if [ -f "$dir/duplicate" ]; then printf ',{"pane_id":"w3:p3","label":"%s"}' "$label"; fi
+    printf ']}}\n';;
+  'pane rename') [ "$3" = "$pane" ] && printf '%s' "$4" > "$dir/label";;
+  'pane read') [ "$3" = "$pane" ] && printf '─────\n>\n─────\n? for shortcuts\n';;
+  'pane get') [ "$3" = "$pane" ] && printf '{"result":{"pane":{"agent_status":"idle"}}}\n';;
+  'agent get') [ "$3" = "$pane" ] && printf '{"result":{"agent":{"agent":"agy","agent_status":"idle"}}}\n';;
+  'pane process-info') [ "$4" = "$pane" ] && printf '{"result":{"process_info":{"foreground_process_group_id":%s}}}\n' "$PPID";;
+  'agent prompt') [ "$3" = "$pane" ] && printf '%s\n' "$3" >> "$dir/delivered";;
+  *) exit 1;;
+esac
+"#).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(dir.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "herdr_wakes_recreated_pane_by_label"])
+        .env("PATH", path)
+        .env("A2_PANE_LABEL_TEST_DIR", &dir)
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(output.status.success(), "{:?}", output);
+}

@@ -180,7 +180,7 @@ fn proc_agent(pid: u32) -> Option<AgentType> {
         .find_map(|arg| process_agent(&String::from_utf8_lossy(arg)))
 }
 
-async fn herdr_agent(target: &str) -> Result<Option<AgentType>> {
+async fn herdr_agent(target: &str) -> Result<Option<(AgentType, Option<String>)>> {
     let Ok(data) = call("herdr", &["agent", "get", target]).await else {
         return Ok(None);
     };
@@ -188,9 +188,12 @@ async fn herdr_agent(target: &str) -> Result<Option<AgentType>> {
     let Some(name) = value.pointer("/result/agent/agent").and_then(Value::as_str) else {
         return Ok(None);
     };
-    agent_type(name)
-        .map(Some)
-        .ok_or(Error::Invalid("unsupported Herdr agent type"))
+    let agent = agent_type(name).ok_or(Error::Invalid("unsupported Herdr agent type"))?;
+    let pane = value
+        .pointer("/result/agent/pane_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(Some((agent, pane)))
 }
 
 impl Terminal {
@@ -200,6 +203,78 @@ impl Terminal {
             "tmux" => Ok(Self(false)),
             _ => Err(Error::Invalid("console driver")),
         }
+    }
+
+    async fn panes() -> Result<Vec<Value>> {
+        let value: Value =
+            serde_json::from_str(&call("herdr", &["pane", "list"]).await?).map_err(err)?;
+        value
+            .pointer("/result/panes")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or(Error::Invalid("Herdr pane list"))
+    }
+
+    /// Persist the pane's label for future wakes, even if its ID changes.
+    pub async fn bind_pane(&self, c: &mut ConsoleRef) -> Result<()> {
+        if !self.0 || c.target.starts_with("label:") {
+            return Ok(());
+        }
+        let panes = Self::panes().await?;
+        let pane = panes
+            .iter()
+            .find(|p| p["pane_id"].as_str() == Some(&c.target))
+            .ok_or(Error::Invalid("calling Herdr pane missing"))?;
+        let label = pane["label"]
+            .as_str()
+            .filter(|label| !label.trim().is_empty());
+        let label = if let Some(label) = label {
+            if panes
+                .iter()
+                .filter(|p| p["label"].as_str() == Some(label))
+                .count()
+                != 1
+            {
+                return Err(Error::Invalid("ambiguous Herdr pane label"));
+            }
+            label.to_owned()
+        } else {
+            let agent = match c.agent {
+                AgentType::ClaudeCode => "claude",
+                AgentType::Codex => "codex",
+                AgentType::Gemini => "gemini",
+                AgentType::Antigravity => "agy",
+            };
+            let label = format!("a2-{agent}-{}", &RunId::random().to_string()[..12]);
+            call("herdr", &["pane", "rename", &c.target, &label]).await?;
+            label
+        };
+        let mut bound = c.clone();
+        bound.target = format!("label:{label}");
+        if self.resolve_pane(&bound).await?.target != c.target {
+            return Err(Error::Invalid("Herdr pane changed during binding"));
+        }
+        *c = bound;
+        Ok(())
+    }
+
+    async fn resolve_pane(&self, c: &ConsoleRef) -> Result<ConsoleRef> {
+        let mut resolved = c.clone();
+        if let Some(label) = c.target.strip_prefix("label:").filter(|_| self.0) {
+            let panes = Self::panes().await?;
+            let mut matching = panes.iter().filter(|p| p["label"].as_str() == Some(label));
+            let pane = matching
+                .next()
+                .ok_or(Error::Invalid("Herdr pane label not found"))?;
+            if matching.next().is_some() {
+                return Err(Error::Invalid("ambiguous Herdr pane label"));
+            }
+            resolved.target = pane["pane_id"]
+                .as_str()
+                .ok_or(Error::Invalid("Herdr pane ID missing"))?
+                .to_owned();
+        }
+        Ok(resolved)
     }
     async fn read(&self, c: &ConsoleRef) -> Result<String> {
         if self.0 {
@@ -233,6 +308,9 @@ impl Terminal {
         if text.chars().any(char::is_control) {
             return Err(Error::Invalid("control character in prompt"));
         }
+        let bound = c;
+        let resolved = self.resolve_pane(bound).await?;
+        let c = &resolved;
         let start = Instant::now();
         let mut last = start;
         let mut previous = self.read(c).await?;
@@ -273,6 +351,9 @@ impl Terminal {
                             continue;
                         }
                     }
+                    if self.resolve_pane(bound).await?.target != c.target {
+                        return Err(Error::Invalid("Herdr pane changed during delivery"));
+                    }
                     return self.send_text(c, text, true).await;
                 }
             }
@@ -282,13 +363,21 @@ impl Terminal {
 #[async_trait::async_trait]
 impl ConsoleDriver for Terminal {
     async fn detect_current(&self) -> Result<ConsoleRef> {
-        let target = env::var(if self.0 { "HERDR_PANE_ID" } else { "TMUX_PANE" }).map_err(err)?;
+        let mut target =
+            env::var(if self.0 { "HERDR_PANE_ID" } else { "TMUX_PANE" }).map_err(err)?;
         let explicit = env::var("A2_AGENT")
             .ok()
             .map(|name| agent_type(&name).ok_or(Error::Invalid("unknown A2_AGENT")))
             .transpose()?;
         let registered = if self.0 {
-            herdr_agent(&target).await?
+            if let Some((agent, pane)) = herdr_agent(&target).await? {
+                if let Some(pane) = pane {
+                    target = pane;
+                }
+                Some(agent)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -355,9 +444,11 @@ impl ConsoleDriver for Terminal {
             .map_err(err)
     }
     async fn is_alive(&self, c: &ConsoleRef) -> Result<bool> {
+        let resolved = self.resolve_pane(c).await?;
+        let c = &resolved;
         let pid = self.foreground_pid(c).await?;
         if self.0
-            && let Some(agent) = herdr_agent(&c.target).await?
+            && let Some((agent, _)) = herdr_agent(&c.target).await?
         {
             return Ok(agent == c.agent && fs::metadata(format!("/proc/{pid}")).is_ok());
         }

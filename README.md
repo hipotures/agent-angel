@@ -111,6 +111,12 @@ detects the account from the matching foreground process and its agent-specific
 configuration. Herdr's agent registry reports the type, while account identity
 comes from the agent. If the account cannot be uniquely resolved, set
 `A2_ACCOUNT` or pass `--account` with the Agent Accounts profile ID.
+For wake delivery, A2 preserves a unique existing Herdr pane label or assigns
+one such as `a2-codex-12345678-abc` to an unnamed pane. All sessions submitted
+from that pane share its label. If the pane is recreated, restore its exact
+label and start the same agent type there. A2 looks up the current pane ID
+by label on each wake attempt. A missing or ambiguous label leaves the wake
+queued. Earlier runs recorded only by pane ID keep using that ID.
 Use `a2 doctor --json` inside each agent pane to inspect the detected pane,
 agent and account. Installation can be run from an ordinary shell.
 For Antigravity (`agy`), A2 reads the signed-in email from `agy login --status`

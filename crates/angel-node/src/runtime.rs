@@ -228,6 +228,10 @@ impl Node {
         }
         let id = s.id;
         let mut cmd = Self::prepare(&s, &policy)?;
+        let reset = s.console.clone().filter(|_| s.reset_session);
+        if let Some(c) = &mut s.console {
+            Terminal::new(&c.driver)?.bind_pane(c).await?;
+        }
         let original_name = s.session.name.clone();
         // The Hub serializes named submissions against close and assigns the next step.
         // Never start a named run on a stale or unknown session.
@@ -305,7 +309,6 @@ impl Node {
                 spec: Box::new(rec.spec.clone()),
             })?;
         }
-        let reset = rec.spec.console.clone().filter(|_| rec.spec.reset_session);
         if rec.spec.queue.is_some()
             && (pending.values().any(|r| r.spec.queue == rec.spec.queue)
                 || self
