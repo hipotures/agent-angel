@@ -92,6 +92,13 @@ The runner receives `A2_SESSION` and `A2_RUN_ID`. If the study also uses the exp
 
 ## Recover from alerts
 
+`TELEMETRY_UNAVAILABLE` indicates five minutes of missing systemd/CPU/GPU
+readings or failure of the configured Machina Visualis source health check
+for a telemetry-enabled run. Inspect the reported source and error, recover
+the sensor or service, and acknowledge after recording the action. The run
+continues during the outage. Do not infer completion or inactivity from missing
+measurements, and do not launch a replacement run.
+
 Keep .a2/pause until the cause has been resolved. Never remove the marker directly.
 
 - LOW_INODES or LOW_DISK. Inspect the top directories and check df -hi and df -h for the session and /tmp. Archive only known disposable files with enough headroom. Verify archives before removing sources. Confirm recovery with df, then use a2 ack RUN_ID and a2 unpause RUN_ID for a live run.

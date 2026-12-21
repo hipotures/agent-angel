@@ -478,6 +478,17 @@ and summary. Usual wake preferences apply. The warning never pauses or stops
 computation. Source journal access is required; delivery delays without a
 logged rejection are outside this check.
 
+The node also checks resource telemetry every 30 seconds. If the systemd
+scope information, cgroup CPU accounting, or required GPU NVML readings are
+unavailable for five continuous minutes, it raises `TELEMETRY_UNAVAILABLE`.
+For a run publishing Machina Visualis telemetry (its run-scoped registration
+or experiment spool directory identifies it), failure of the configured
+`metrics_url` health endpoint raises the same advisory after five minutes.
+Each source emits one advisory per outage, rearmed by a healthy sample.
+Outage records survive daemon restarts. Usual wake preferences apply and the
+advisory does not request pause or stop. The local health endpoint checks the
+source's availability; it does not confirm remote collection.
+
 
 | Resource | Alert threshold | Stop threshold |
 | --- | --- | --- |

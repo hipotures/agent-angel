@@ -1,12 +1,111 @@
-//! Correlate source rejections with a run without coupling its producer to delivery.
+//! Monitor telemetry availability and correlate source rejections with a run.
 use super::*;
 
-fn experiment_id(run_id: RunId, registration: &str) -> String {
+fn registered_id(run_id: RunId, registration: &str) -> Option<String> {
     let run = run_id.to_string();
     let fields: Vec<_> = registration.split_whitespace().collect();
     match fields.as_slice() {
-        [id, experiment] if *id == run && valid_id(experiment) => experiment.to_string(),
-        _ => run,
+        [id, experiment] if *id == run && valid_id(experiment) => Some(experiment.to_string()),
+        _ => None,
+    }
+}
+
+fn registered_experiment(r: &Record) -> Option<String> {
+    let registration = r.path().join(".a2/mv-experiment");
+    let registered = fs::symlink_metadata(&registration)
+        .ok()
+        .filter(|m| m.is_file() && m.len() <= 256)
+        .and_then(|_| fs::read_to_string(registration).ok())?;
+    registered_id(r.spec.id, &registered)
+}
+
+pub(super) fn uses_machina_visualis(r: &Record) -> bool {
+    registered_experiment(r).is_some()
+        || mv_spool(&home())
+            .ok()
+            .flatten()
+            .is_some_and(|spool| spool.join(r.spec.id.to_string()).is_dir())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Outage {
+    since_ms: i64,
+    event_id: EventId,
+    reported: bool,
+}
+
+pub(super) struct Availability {
+    marker: PathBuf,
+    outage: Option<Outage>,
+}
+
+impl Availability {
+    pub(super) fn load(marker: PathBuf) -> Self {
+        let outage = fs::read(&marker)
+            .ok()
+            .and_then(|bytes| from_slice(&bytes).ok());
+        Self { marker, outage }
+    }
+
+    pub(super) fn has_outage(&self) -> bool {
+        self.outage.is_some()
+    }
+
+    fn save(&self) {
+        if let Some(outage) = &self.outage
+            && let Err(e) = to_vec(outage)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| atomic(&self.marker, &bytes))
+        {
+            eprintln!("telemetry outage marker: {e:#}");
+        }
+    }
+
+    pub(super) fn mark_reported(&mut self) {
+        if let Some(outage) = &mut self.outage {
+            outage.reported = true;
+            self.save();
+        }
+    }
+
+    /// One advisory per sustained outage. A successful sample rearms the check.
+    pub(super) fn observe(
+        &mut self,
+        now_ms: i64,
+        source: &str,
+        errors: &Value,
+    ) -> Option<(EventId, ProbeReport)> {
+        if errors.as_object().is_some_and(|errors| errors.is_empty()) {
+            if self.outage.take().is_some()
+                && let Err(e) = fs::remove_file(&self.marker)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("remove telemetry outage marker: {e}");
+            }
+            return None;
+        }
+        if self.outage.is_none() {
+            self.outage = Some(Outage {
+                since_ms: now_ms,
+                event_id: EventId::random(),
+                reported: false,
+            });
+            self.save();
+        }
+        let outage = self.outage.as_ref()?;
+        let age = now_ms.saturating_sub(outage.since_ms) / 1000;
+        if outage.reported || age < 300 {
+            return None;
+        }
+        Some((
+            outage.event_id,
+            ProbeReport {
+                status: Severity::Warn,
+                code: "TELEMETRY_UNAVAILABLE".into(),
+                summary: format!("{source} telemetry unavailable for {age} seconds"),
+                details_json: json!({"source":source,"unavailable_secs":age,"errors":errors}),
+            },
+        ))
     }
 }
 
@@ -36,13 +135,7 @@ fn rejection_pattern(pending: &Path) -> String {
 
 pub(super) async fn rejection(r: &Record) -> Option<ProbeReport> {
     let spool = mv_spool(&home()).ok()??;
-    let registration = r.path().join(".a2/mv-experiment");
-    let registered = fs::symlink_metadata(&registration)
-        .ok()
-        .filter(|m| m.is_file() && m.len() <= 256)
-        .and_then(|_| fs::read_to_string(registration).ok())
-        .unwrap_or_default();
-    let experiment = experiment_id(r.spec.id, &registered);
+    let experiment = registered_experiment(r).unwrap_or_else(|| r.spec.id.to_string());
     let pending = spool.join(&experiment).join("pending");
     if !pending.is_dir() {
         return None;
@@ -97,19 +190,67 @@ mod tests {
     #[test]
     fn registration_is_run_scoped() {
         let run = RunId::random();
-        assert_eq!(experiment_id(run, ""), run.to_string());
+        assert_eq!(registered_id(run, ""), None);
         assert_eq!(
-            experiment_id(run, &format!("{run} custom-id\n")),
-            "custom-id"
+            registered_id(run, &format!("{run} custom-id\n")),
+            Some("custom-id".into())
         );
+        assert_eq!(registered_id(run, &format!("{run} ../other")), None);
         assert_eq!(
-            experiment_id(run, &format!("{run} ../other")),
-            run.to_string()
+            registered_id(run, &format!("{} custom-id", RunId::random())),
+            None
         );
+    }
+
+    #[test]
+    fn unavailable_telemetry_debounces_and_rearms() {
+        let marker = env::temp_dir().join(EventId::random().to_string());
+        let mut availability = Availability::load(marker.clone());
+        let start = 1_000_000;
+        let missing = json!({"nvml":"driver unavailable"});
+        assert!(availability.observe(start, "resources", &missing).is_none());
+        assert!(
+            availability
+                .observe(start + 299_000, "resources", &missing)
+                .is_none()
+        );
+        let (id, report) = availability
+            .observe(start + 300_000, "resources", &missing)
+            .unwrap();
+        assert_eq!(report.code, "TELEMETRY_UNAVAILABLE");
+        assert_eq!(report.details_json["errors"], missing);
+        // A restart before recording the successful emit retries the same event.
+        let mut availability = Availability::load(marker.clone());
         assert_eq!(
-            experiment_id(run, &format!("{} custom-id", RunId::random())),
-            run.to_string()
+            availability
+                .observe(start + 301_000, "resources", &missing)
+                .unwrap()
+                .0,
+            id
         );
+        availability.mark_reported();
+        let mut availability = Availability::load(marker.clone());
+        assert!(
+            availability
+                .observe(start + 600_000, "resources", &missing)
+                .is_none()
+        );
+        assert!(
+            availability
+                .observe(start + 601_000, "resources", &json!({}))
+                .is_none()
+        );
+        assert!(!marker.exists());
+        assert!(
+            availability
+                .observe(start + 602_000, "resources", &missing)
+                .is_none()
+        );
+        let (next_id, _) = availability
+            .observe(start + 902_000, "resources", &missing)
+            .unwrap();
+        assert_ne!(id, next_id);
+        fs::remove_file(marker).unwrap();
     }
 
     #[test]

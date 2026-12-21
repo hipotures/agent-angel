@@ -528,23 +528,57 @@ async fn kill(id: RunId) -> Result<()> {
     );
     Ok(())
 }
-async fn group(id: RunId) -> Option<PathBuf> {
-    let output = tokio::process::Command::new("systemctl")
-        .args([
-            "--user",
-            "show",
-            "--property=ControlGroup",
-            "--value",
-            &scope(id),
-        ])
-        .output()
-        .await
-        .ok()?;
-    let line = std::str::from_utf8(&output.stdout).ok()?.trim();
-    if !line.ends_with(&scope(id)) {
-        return None;
+async fn group(id: RunId) -> Result<Option<PathBuf>> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(8),
+        tokio::process::Command::new("systemctl")
+            .args([
+                "--user",
+                "show",
+                "--property=LoadState,ActiveState,ControlGroup",
+                "--no-pager",
+                &scope(id),
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    let properties = std::str::from_utf8(&output.stdout)?;
+    group_status(
+        id,
+        properties,
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+fn group_status(
+    id: RunId,
+    properties: &str,
+    success: bool,
+    stderr: &str,
+) -> Result<Option<PathBuf>> {
+    let property = |name| {
+        properties
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find_map(|(key, value)| (key == name).then_some(value))
+    };
+    if property("LoadState") == Some("not-found") {
+        return Ok(None);
     }
-    Some(Path::new("/sys/fs/cgroup").join(line.trim_start_matches('/')))
+    ensure!(success, "systemd status unavailable: {}", stderr.trim());
+    if matches!(property("ActiveState"), Some("inactive" | "failed")) {
+        return Ok(None);
+    }
+    let line = property("ControlGroup").context("systemd ControlGroup missing")?;
+    ensure!(
+        line.starts_with('/') && line.ends_with(&scope(id)),
+        "systemd ControlGroup unavailable"
+    );
+    Ok(Some(
+        Path::new("/sys/fs/cgroup").join(line.trim_start_matches('/')),
+    ))
 }
 fn summary(r: &Record, reason: &str, metrics: &Value, peak: u64) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
@@ -609,6 +643,10 @@ async fn monitor(
     let mut xid = if p.gpu { Some(xid_events()) } else { None };
     let mut heartbeat = SystemTime::now();
     let mut progress_value = None;
+    let mut resource_availability =
+        telemetry::Availability::load(dir(id).join("resource-outage.json"));
+    let mut mv_availability = telemetry::Availability::load(dir(id).join("mv-outage.json"));
+    let mut publishes_mv = mv_availability.has_outage();
     let mut last = None;
     let exit = loop {
         if let Some(task) = wait.as_mut() {
@@ -616,9 +654,6 @@ async fn monitor(
                 let s = task.await??;
                 break s.code().or_else(|| s.signal().map(|v| 128 + v));
             }
-        } else if group(id).await.is_none() {
-            failure = Some(Failure::ProcessCrash);
-            break None;
         }
         if p.timeout_secs
             .is_some_and(|s| (now() - r.start) / 1000 >= s as i64)
@@ -641,9 +676,38 @@ async fn monitor(
         }
         if last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30)) {
             last = Some(Instant::now());
-            let cg = group(id)
-                .await
-                .unwrap_or_else(|| PathBuf::from("/nonexistent"));
+            let mut resource_errors = json!({});
+            let cg = match group(id).await {
+                Ok(Some(cg)) => cg,
+                Ok(None) if wait.is_none() => {
+                    failure = Some(Failure::ProcessCrash);
+                    break None;
+                }
+                Ok(None) => {
+                    resource_errors["systemd"] =
+                        json!("scope unavailable while the wrapper is running");
+                    PathBuf::from("/nonexistent")
+                }
+                Err(e) => {
+                    resource_errors["systemd"] = json!(e.to_string());
+                    PathBuf::from("/nonexistent")
+                }
+            };
+            if resource_errors["systemd"].is_null() {
+                let cpu = fs::read_to_string(cg.join("cpu.stat"))
+                    .ok()
+                    .and_then(|stat| {
+                        stat.lines().find_map(|line| {
+                            line.strip_prefix("usage_usec ")?.trim().parse::<u64>().ok()
+                        })
+                    });
+                metrics["cpu_usage_usec"] = json!(cpu);
+                if cpu.is_none() {
+                    resource_errors["cpu"] = json!("cpu.stat usage_usec unavailable");
+                }
+            } else {
+                metrics["cpu_usage_usec"] = Value::Null;
+            }
             let pid = fs::read_to_string(cg.join("cgroup.procs"))
                 .ok()
                 .and_then(|s| s.lines().last()?.parse().ok())
@@ -710,6 +774,9 @@ async fn monitor(
                     Ok(v) => v,
                     Err(e) => {
                         metrics[probe.name()] = json!({"error":e.to_string()});
+                        if probe.name() == "nvml" {
+                            resource_errors["nvml"] = json!(e.to_string());
+                        }
                         continue;
                     }
                 };
@@ -750,6 +817,17 @@ async fn monitor(
             if !danger {
                 let _ = fs::remove_file(dir(id).join("unsafe"));
             }
+            metrics["resource_errors"] = resource_errors.clone();
+            if let Some((event_id, report)) =
+                resource_availability.observe(now(), "resources", &resource_errors)
+            {
+                metrics["resource_telemetry"] = report.details_json.clone();
+                let _ = summary(&r, &report.code, &metrics, peak);
+                match n.emit_with_id(event_id, EventBody::Alert { run_id: id, report }) {
+                    Ok(()) => resource_availability.mark_reported(),
+                    Err(e) => eprintln!("telemetry alert: {e}"),
+                }
+            }
             if p.seccomp == "none"
                 && !telemetry_reported
                 && let Some(report) = telemetry::rejection(&r).await
@@ -771,14 +849,29 @@ async fn monitor(
                 }
             }
             if let Some(url) = &n.c.metrics_url {
-                metrics["mv_source"] = json!(
-                    reqwest::Client::new()
-                        .get(url)
-                        .timeout(Duration::from_secs(2))
-                        .send()
-                        .await
-                        .is_ok_and(|r| r.status().is_success())
-                );
+                let result = reqwest::Client::new()
+                    .get(url)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await;
+                let errors = match result {
+                    Ok(response) if response.status().is_success() => json!({}),
+                    Ok(response) => json!({"mv_source":format!("HTTP {}", response.status())}),
+                    Err(e) => json!({"mv_source":e.without_url().to_string()}),
+                };
+                metrics["mv_source"] = json!(errors == json!({}));
+                publishes_mv |= p.seccomp == "none" && telemetry::uses_machina_visualis(&r);
+                if publishes_mv
+                    && let Some((event_id, report)) =
+                        mv_availability.observe(now(), "machina-visualis", &errors)
+                {
+                    metrics["mv_telemetry"] = report.details_json.clone();
+                    let _ = summary(&r, &report.code, &metrics, peak);
+                    match n.emit_with_id(event_id, EventBody::Alert { run_id: id, report }) {
+                        Ok(()) => mv_availability.mark_reported(),
+                        Err(e) => eprintln!("telemetry alert: {e}"),
+                    }
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -995,7 +1088,7 @@ pub async fn daemon() -> Result<()> {
             );
             continue;
         }
-        if rec.boot != boot() || group(rec.spec.id).await.is_none() {
+        if rec.boot != boot() || matches!(group(rec.spec.id).await, Ok(None)) {
             let reason = if rec.boot != boot() {
                 Failure::HostReboot
             } else {
@@ -1050,6 +1143,38 @@ pub async fn daemon() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_systemd_does_not_imply_finished_scope() {
+        let id = RunId::random();
+        assert!(group_status(id, "", false, "Failed to connect to bus").is_err());
+        assert!(
+            group_status(
+                id,
+                "LoadState=loaded\nActiveState=active\nControlGroup=",
+                true,
+                ""
+            )
+            .is_err()
+        );
+        assert_eq!(
+            group_status(
+                id,
+                "LoadState=not-found\nActiveState=inactive\nControlGroup=",
+                false,
+                ""
+            )
+            .unwrap(),
+            None
+        );
+        let unit = scope(id);
+        let output =
+            format!("LoadState=loaded\nActiveState=active\nControlGroup=/user.slice/{unit}");
+        assert_eq!(
+            group_status(id, &output, true, "").unwrap(),
+            Some(Path::new("/sys/fs/cgroup/user.slice").join(unit))
+        );
+    }
     #[test]
     fn memo_metadata_is_bounded_and_hashes_the_original_bytes() -> Result<()> {
         let path = env::temp_dir().join(RunId::random().to_string());

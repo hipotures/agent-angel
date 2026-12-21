@@ -253,7 +253,11 @@ impl HealthProbe for GpuNvmlProbe {
         let nv = nvml_wrapper::Nvml::init().map_err(err)?;
         let mut used = 0;
         let mut util = 0;
-        for i in 0..nv.device_count().map_err(err)? {
+        let count = nv.device_count().map_err(err)?;
+        if count == 0 {
+            return Err(Error::Invalid("no NVML devices"));
+        }
+        for i in 0..count {
             let d = nv.device_by_index(i).map_err(err)?;
             used += d.memory_info().map_err(err)?.used;
             util += d.utilization_rates().map_err(err)?.gpu;
