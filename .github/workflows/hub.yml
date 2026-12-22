@@ -5,6 +5,8 @@ on:
     paths:
       - 'crates/**'
       - 'Cargo.*'
+      - 'brand.lock'
+      - 'scripts/sync-brand.sh'
       - 'Dockerfile'
       - '.dockerignore'
       - '.github/workflows/hub.yml'
@@ -26,6 +28,7 @@ jobs:
       IMAGE: ghcr.io/hipotures/agent-angel-hub
     steps:
       - uses: actions/checkout@v6
+      - run: sh scripts/sync-brand.sh --check
       - name: Build and verify Linux amd64 image
         run: |
           set -euo pipefail

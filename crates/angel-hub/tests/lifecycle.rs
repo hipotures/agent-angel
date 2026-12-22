@@ -286,6 +286,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         ("app.js", "text/javascript"),
         ("app.css", "text/css"),
         ("favicon.svg", "image/svg+xml"),
+        ("logo.svg", "image/svg+xml"),
         ("vendor/the-mechanics/the-mechanics.css", "text/css"),
         ("vendor/the-mechanics/the-mechanics.js", "text/javascript"),
         (

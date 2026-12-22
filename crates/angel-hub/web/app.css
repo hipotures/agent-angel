@@ -5,10 +5,10 @@ body {margin:0}
 header strong,h1,#time,#status,#info,.legend,#chart {font-family:var(--tm-font-mono)}
 header strong {font-size:15px;letter-spacing:-.5px}
 #time-range {width:auto;min-height:var(--tm-control-sm);flex-shrink:0}
-.tm-brand svg,.good,#status.live {color:var(--tm-success)}
+.good,#status.live {color:var(--tm-success)}
 .bad,#status.error {color:var(--tm-danger)}
 #status::before {content:"● ";font-size:11px}
-.tm-brand svg {width:32px}
+.angel-brand-icon {width:32px;height:32px;flex:none;background:var(--tm-success);mask:url(logo.svg) center/contain no-repeat}
 h1 {font-size:26px;letter-spacing:-1px;margin:0}
 h2 {margin:0}
 #time,.legend,#info,#chart {font-size:12px;color:var(--tm-text-3)}
