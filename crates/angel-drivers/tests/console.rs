@@ -313,3 +313,124 @@ esac
     fs::remove_dir_all(dir).unwrap();
     assert!(output.status.success(), "{:?}", output);
 }
+
+#[test]
+fn codex_thread_resolves_herdr_pane_without_stale_pane_id() {
+    if let Some(case) = std::env::var_os("A2_CODEX_THREAD_CASE") {
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(Terminal::new("herdr").unwrap().detect_current());
+        match case.to_str().unwrap() {
+            "label-overrides-stale-agy" => {
+                let c = result.unwrap();
+                assert_eq!(c.target, "w1:p2");
+                assert_eq!(c.agent, AgentType::Codex);
+                assert_eq!(c.account_id, "codex-profile");
+            }
+            "title-without-herdr-pane-id" => {
+                let c = result.unwrap();
+                assert_eq!(c.target, "w1:p4");
+                assert_eq!(c.agent, AgentType::Codex);
+                assert_eq!(c.account_id, "codex-profile");
+            }
+            "ambiguous-title" | "unmatched-refuses-agy" => {
+                assert!(result.is_err(), "expected error, got {result:?}");
+            }
+            "agy-unchanged" => {
+                let c = result.unwrap();
+                assert_eq!(c.target, "w1:p1");
+                assert_eq!(c.agent, AgentType::Antigravity);
+                assert_eq!(c.account_id, "agy-user@example.com");
+            }
+            other => panic!("unexpected case {other}"),
+        }
+        return;
+    }
+    let dir = std::env::temp_dir().join(RunId::random().to_string());
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join(".codex")).unwrap();
+    fs::write(
+        dir.join(".codex/auth.json"),
+        r#"{"tokens":{"account_id":"codex-profile"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join(".codex/session_index.jsonl"),
+        concat!(
+            r#"{"id":"thread-label","thread_name":"Old title"}"#,
+            "\n",
+            r#"{"id":"thread-label","thread_name":"a2-1"}"#,
+            "\n",
+            r#"{"id":"thread-title","thread_name":"Verify task"}"#,
+            "\n",
+            r#"{"id":"thread-dup","thread_name":"Duplicate"}"#,
+            "\n",
+            r#"{"id":"thread-missing","thread_name":"No pane"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let script = dir.join("herdr");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+case "$1 $2" in
+  'pane list')
+    printf '{"result":{"panes":[{"pane_id":"w1:p1","agent":"agy","terminal_title_stripped":""},{"pane_id":"w1:p2","agent":"codex","label":"a2-1","terminal_title_stripped":"agent-angel"},{"pane_id":"w1:p4","agent":"codex","label":"other","terminal_title_stripped":"Verify task | agent-angel"},{"pane_id":"w1:p5","agent":"codex","terminal_title_stripped":"Duplicate | agent-angel"},{"pane_id":"w1:p6","agent":"codex","terminal_title_stripped":"Duplicate | agent-angel"}]}}\n';;
+  'agent get')
+    case "$3" in
+      w1:p1) printf '{"result":{"agent":{"agent":"agy","pane_id":"w1:p1"}}}\n';;
+      w1:p2|w1:p4|w1:p5|w1:p6) printf '{"result":{"agent":{"agent":"codex","pane_id":"%s"}}}\n' "$3";;
+      *) exit 1;;
+    esac;;
+  'pane process-info')
+    printf '{"result":{"process_info":{"foreground_process_group_id":%s}}}\n' "$PPID";;
+  *) exit 1;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let agy = dir.join("agy");
+    fs::write(
+        &agy,
+        "#!/bin/sh\nprintf 'Signed in as agy-user@example.com (Google OAuth).\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(dir.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let cases = [
+        ("label-overrides-stale-agy", Some("w1:p1"), Some("thread-label")),
+        ("title-without-herdr-pane-id", None, Some("thread-title")),
+        ("ambiguous-title", None, Some("thread-dup")),
+        ("unmatched-refuses-agy", Some("w1:p1"), Some("thread-missing")),
+        ("agy-unchanged", Some("w1:p1"), None),
+    ];
+    for (case, pane, thread) in cases {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "codex_thread_resolves_herdr_pane_without_stale_pane_id"])
+            .env("PATH", &path)
+            .env("HOME", &dir)
+            .env_remove("CODEX_HOME")
+            .env_remove("A2_AGENT")
+            .env_remove("A2_ACCOUNT")
+            .env("A2_CODEX_THREAD_CASE", case);
+        match pane {
+            Some(p) => cmd.env("HERDR_PANE_ID", p),
+            None => cmd.env_remove("HERDR_PANE_ID"),
+        };
+        match thread {
+            Some(t) => cmd.env("CODEX_THREAD_ID", t),
+            None => cmd.env_remove("CODEX_THREAD_ID"),
+        };
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "case {case}: {output:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

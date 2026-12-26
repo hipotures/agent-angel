@@ -157,7 +157,9 @@ pub async fn console_status(c: &Config) -> Value {
     } else {
         "TMUX_PANE"
     };
-    if env::var_os(variable).is_none() {
+    let has_codex_thread = matches!(driver, "herdr" | "herder")
+        && env::var_os("CODEX_THREAD_ID").is_some_and(|v| !v.is_empty());
+    if env::var_os(variable).is_none() && !has_codex_thread {
         return json!({"driver":driver,"ready":false,"message":"Run a2 doctor from an agent pane to check its identity and account"});
     }
     let result = match Terminal::new(driver) {
@@ -182,8 +184,16 @@ pub async fn doctor(c: &Config, verify: bool) -> Result<Value> {
             "--value",
         ])
         .output();
+    let systemd_ok = {
+        let mut cmd = Command::new("systemctl");
+        cmd.args(["--user", "show-environment"]);
+        for (k, v) in angel_drivers::systemd_user_env() {
+            cmd.env(k, v);
+        }
+        cmd.output().is_ok_and(|o| o.status.success())
+    };
     let mut v = json!({"hub":reqwest::Client::new().get(format!("{}/healthz",c.hub_url.trim_end_matches('/'))).timeout(std::time::Duration::from_secs(5)).send().await.is_ok_and(|r|r.status().is_success()),
- "systemd":ok("systemctl",&["--user","show-environment"]),"linger":status.is_ok_and(|s|s.stdout==b"yes\n"),"herdr":ok("herdr",&["pane","list"]),"tmux":ok("tmux",&["-V"]),"bwrap":ok("bwrap",&["--version"]),"nvml":angel_drivers::nvml_available(),"cgroups":std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists(),"angeld":state().join("socket").exists()});
+ "systemd":systemd_ok,"linger":status.is_ok_and(|s|s.stdout==b"yes\n"),"herdr":ok("herdr",&["pane","list"]),"tmux":ok("tmux",&["-V"]),"bwrap":ok("bwrap",&["--version"]),"nvml":angel_drivers::nvml_available(),"cgroups":std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists(),"angeld":state().join("socket").exists()});
     v["console"] = console_status(c).await;
     if verify {
         for (name, p) in &c.profiles {

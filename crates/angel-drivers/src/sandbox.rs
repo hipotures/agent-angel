@@ -8,13 +8,43 @@ use std::{
 };
 pub struct SystemdBwrapDriver;
 
+/// Return standard systemd user-bus variables when unset and the socket exists
+/// (for example under Codex's detached `managed-daemon`).
+pub fn systemd_user_env() -> Vec<(&'static str, String)> {
+    let runtime_unset = std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|v| v.is_empty());
+    let bus_unset = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none_or(|v| v.is_empty());
+    if !runtime_unset && !bus_unset {
+        return vec![];
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", nix::unistd::getuid())));
+    if !runtime.join("bus").exists() {
+        return vec![];
+    }
+    let mut out = vec![];
+    if runtime_unset {
+        out.push(("XDG_RUNTIME_DIR", runtime.display().to_string()));
+    }
+    if bus_unset {
+        out.push((
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}/bus", runtime.display()),
+        ));
+    }
+    out
+}
+
 fn supports_literal_scope_arguments() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        Command::new("systemd-run")
-            .args(["--expand-environment=no", "--help"])
-            .output()
-            .is_ok_and(|output| output.status.success())
+        let mut cmd = Command::new("systemd-run");
+        cmd.args(["--expand-environment=no", "--help"]);
+        for (k, v) in systemd_user_env() {
+            cmd.env(k, v);
+        }
+        cmd.output().is_ok_and(|output| output.status.success())
     })
 }
 
@@ -287,11 +317,12 @@ impl SandboxDriver for SystemdBwrapDriver {
                 },
                 &test,
             )?;
-            let r = tokio::process::Command::new(&cmd.argv[0])
-                .args(&cmd.argv[1..])
-                .output()
-                .await
-                .map_err(err)?;
+            let mut proc = tokio::process::Command::new(&cmd.argv[0]);
+            proc.args(&cmd.argv[1..]);
+            for (k, v) in systemd_user_env() {
+                proc.env(k, v);
+            }
+            let r = proc.output().await.map_err(err)?;
             out.push(SandboxTestResult {
                 name: name.into(),
                 passed: r.status.success(),

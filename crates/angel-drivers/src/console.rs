@@ -180,6 +180,84 @@ fn proc_agent(pid: u32) -> Option<AgentType> {
         .find_map(|arg| process_agent(&String::from_utf8_lossy(arg)))
 }
 
+fn codex_thread_name(thread_id: &str) -> Result<Option<String>> {
+    let dir = env::var_os("CODEX_HOME")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join(".codex")));
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let path = dir.join("session_index.jsonl");
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(err(e)),
+    };
+    let mut name = None;
+    for line in content.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value["id"].as_str() == Some(thread_id)
+            && let Some(thread_name) = value["thread_name"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+        {
+            name = Some(thread_name.trim().to_owned());
+        }
+    }
+    Ok(name)
+}
+
+fn match_codex_pane(panes: &[Value], thread_name: &str) -> Result<Option<String>> {
+    let codex_panes: Vec<&Value> = panes
+        .iter()
+        .filter(|p| p["agent"].as_str() == Some("codex"))
+        .collect();
+    let label_matches: Vec<&Value> = codex_panes
+        .iter()
+        .copied()
+        .filter(|p| p["label"].as_str() == Some(thread_name))
+        .collect();
+    let matched = if !label_matches.is_empty() {
+        label_matches
+    } else {
+        codex_panes
+            .into_iter()
+            .filter(|p| {
+                p["terminal_title_stripped"]
+                    .as_str()
+                    .or_else(|| p["terminal_title"].as_str())
+                    .is_some_and(|title| {
+                        title == thread_name
+                            || title
+                                .strip_prefix(thread_name)
+                                .is_some_and(|rest| rest.starts_with(" | "))
+                    })
+            })
+            .collect()
+    };
+    match matched.len() {
+        0 => Ok(None),
+        1 => matched[0]["pane_id"]
+            .as_str()
+            .map(|id| Some(id.to_owned()))
+            .ok_or(Error::Invalid("Herdr pane ID missing")),
+        _ => Err(Error::Invalid(
+            "multiple Herdr codex panes match this Codex session name; rename the session or pane to a unique name",
+        )),
+    }
+}
+
+async fn resolve_codex_herdr_pane(thread_id: &str) -> Result<Option<String>> {
+    let Some(thread_name) = codex_thread_name(thread_id)? else {
+        return Ok(None);
+    };
+    let panes = Terminal::panes().await?;
+    match_codex_pane(&panes, &thread_name)
+}
+
 async fn herdr_agent(target: &str) -> Result<Option<(AgentType, Option<String>)>> {
     let Ok(data) = call("herdr", &["agent", "get", target]).await else {
         return Ok(None);
@@ -363,12 +441,40 @@ impl Terminal {
 #[async_trait::async_trait]
 impl ConsoleDriver for Terminal {
     async fn detect_current(&self) -> Result<ConsoleRef> {
-        let mut target =
-            env::var(if self.0 { "HERDR_PANE_ID" } else { "TMUX_PANE" }).map_err(err)?;
         let explicit = env::var("A2_AGENT")
             .ok()
             .map(|name| agent_type(&name).ok_or(Error::Invalid("unknown A2_AGENT")))
             .transpose()?;
+        let codex_thread = self
+            .0
+            .then(|| {
+                env::var("CODEX_THREAD_ID")
+                    .ok()
+                    .filter(|id| !id.trim().is_empty())
+            })
+            .flatten()
+            .filter(|_| matches!(explicit, None | Some(AgentType::Codex)));
+        let mut target = if let Some(thread_id) = codex_thread.as_deref() {
+            if let Some(pane_id) = resolve_codex_herdr_pane(thread_id).await? {
+                pane_id
+            } else {
+                let fallback = env::var("HERDR_PANE_ID").map_err(|_| {
+                    Error::Invalid(
+                        "cannot map CODEX_THREAD_ID to a Herdr codex pane; name the Codex session uniquely to match its Herdr pane label or title",
+                    )
+                })?;
+                if let Some((agent, _)) = herdr_agent(&fallback).await?
+                    && agent != AgentType::Codex
+                {
+                    return Err(Error::Invalid(
+                        "HERDR_PANE_ID points to a different agent and CODEX_THREAD_ID did not match any Herdr codex pane; name the Codex session uniquely to match its Herdr pane label or title",
+                    ));
+                }
+                fallback
+            }
+        } else {
+            env::var(if self.0 { "HERDR_PANE_ID" } else { "TMUX_PANE" }).map_err(err)?
+        };
         let registered = if self.0 {
             if let Some((agent, pane)) = herdr_agent(&target).await? {
                 if let Some(pane) = pane {
