@@ -5,15 +5,15 @@ description: Check prior runs and test tags, submit long-running local scientifi
 
 ## Decide whether the user requested a new run
 
-**Questions about past runs are read-only.** For “Czy poprzednio puściłeś testowe runy?” or “Dlaczego nie oznaczyłeś ich jako testowe?”, identify the earlier runs and check each with `a2 --json status RUN_ID`. Report separately whether it ran and whether `data.is_test` was true. If records are unavailable, say what you could not verify.
+**Questions about past runs are read-only.** For “Did you run test jobs previously?” or “Why didn't you mark them as tests?”, identify the earlier runs and check each with `a2 --json status RUN_ID`. Report separately whether it ran and whether `data.is_test` was true. If records are unavailable, say what you could not verify.
 
-Do not submit, enqueue, retry or continue experiments in response to a question, complaint, installation or update request alone. Never launch replacements to correct a missing test tag. If intent is unclear, ask before launching. An instruction such as “nic nie uruchamiaj” remains in force until the user explicitly authorizes new work.
+Do not submit, enqueue, retry or continue experiments in response to a question, complaint, installation or update request alone. Never launch replacements to correct a missing test tag. If intent is unclear, ask before launching. An instruction such as “do not run anything” remains in force until the user explicitly authorizes new work.
 
 ## Mark every requested test
 
 **Every `a2 submit` for a test, smoke check, technical trial or system verification MUST include `--test` (an alias for `--tag test`).** Apply it to every step in every session, including queued steps and the final wake-enabled step. Names, memo text, `--queue` and `--no-wake` do not set the tag.
 
-For “Uruchom dwie sesje testowe po trzy próby”, all six submissions require `--test`. Example for the first trial on a shared GPU:
+For “Run two test sessions with three trials each”, all six submissions require `--test`. Example for the first trial on a shared GPU:
 
 ```sh
 a2 submit --test --queue gpu0 --session test-a --name trial-1 \
@@ -28,7 +28,7 @@ Check each submission response for `is_test: true` (JSON path `data.is_test`). I
 
 **Default to one experiment at a time across all sessions, on CPU and GPU, for both tests and standard runs.** Only run experiments concurrently when the user explicitly requests parallel execution. Multiple sessions, a large batch, independent trials, available hardware and spare capacity never imply permission to overlap runs.
 
-- “Uruchom dwie sesje po trzy eksperymenty” means six sequential runs. “Uruchom 100 eksperymentów” means 100 sequential runs. “Uruchom po dwa równolegle” permits at most two at once, subject to resource limits.
+- “Run two sessions with three experiments each” means six sequential runs. “Run 100 experiments” means 100 sequential runs. “Run two in parallel” permits at most two at once, subject to resource limits.
 - Before submitting, check `a2 status --all`, `a2 session list`, other workloads, CPU, RAM, GPU memory and comparability requirements. Record the plan and queue in the memo.
 - Use one shared `--queue` from the first submission onward, including across sessions and follow-up turns. Reuse the relevant existing queue. If none exists, use a stable name such as `gpu0` or `serial`. Never split a sequential batch across queues. A queue name does not select or reserve hardware.
 - Queues are local to a node. If work could overlap across nodes, outside the queue or on a node without queue support, submit only one step at a time after confirming the preceding step has finished. Never bypass a queue error by dropping the flag.
