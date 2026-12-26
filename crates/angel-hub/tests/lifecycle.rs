@@ -28,7 +28,8 @@ fn sample() -> RunSpec {
         memo_path: "memo.md".into(),
         console: Some(ConsoleRef {
             driver: "herdr".into(),
-            target: "pane-2".into(),
+            target: "label:a2-codex-pane2".into(),
+            pane_id: Some("w1:p2".into()),
             agent: AgentType::Codex,
             account_id: "lab".into(),
         }),
@@ -671,6 +672,10 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .json::<Value>()
         .await?;
     assert_eq!(resumed["command"], serde_json::json!(next.resume_cmd));
+    assert_eq!(resumed["no_wake"], false);
+    assert_eq!(resumed["wake"], next.wake_info());
+    assert_eq!(resumed["wake"]["pane_id"], "w1:p2");
+    assert_eq!(resumed["wake"]["label"], "a2-codex-pane2");
     client
         .post(format!("{api}/events"))
         .json(&Event {
@@ -721,6 +726,8 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .json::<Value>()
         .await?;
     assert_eq!(inherited_status["is_test"], true);
+    assert_eq!(inherited_status["no_wake"], true);
+    assert!(inherited_status["wake"].is_null());
     client
         .post(format!("{api}/events"))
         .json(&Event {

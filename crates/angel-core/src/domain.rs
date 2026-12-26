@@ -163,8 +163,39 @@ states!(AgentType {
 pub struct ConsoleRef {
     pub driver: String,
     pub target: String,
+    /// Pane ID observed when binding the console (for example `w1:p1` in Herdr).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
     pub agent: AgentType,
     pub account_id: String,
+}
+impl ConsoleRef {
+    /// Machine-readable wake destination; omits blank `label` and unknown `pane_id`.
+    pub fn wake_info(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        map.insert("driver".into(), serde_json::json!(self.driver));
+        let pane_id = self
+            .pane_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .or_else(|| {
+                (!self.target.starts_with("label:") && !self.target.trim().is_empty())
+                    .then_some(self.target.as_str())
+            });
+        if let Some(pane_id) = pane_id {
+            map.insert("pane_id".into(), serde_json::json!(pane_id));
+        }
+        if let Some(label) = self
+            .target
+            .strip_prefix("label:")
+            .filter(|label| !label.trim().is_empty())
+        {
+            map.insert("label".into(), serde_json::json!(label));
+        }
+        map.insert("agent".into(), serde_json::json!(self.agent));
+        map.insert("account_id".into(), serde_json::json!(self.account_id));
+        serde_json::Value::Object(map)
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -238,6 +269,15 @@ impl RunSpec {
         tags.sort();
         tags.dedup();
         Ok(tags)
+    }
+
+    pub fn wake_info(&self) -> serde_json::Value {
+        if self.no_wake {
+            return serde_json::Value::Null;
+        }
+        self.console
+            .as_ref()
+            .map_or(serde_json::Value::Null, ConsoleRef::wake_info)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -320,5 +360,68 @@ mod tests {
         assert!(retry.apply(WakeAction::Dispatch).is_err());
         assert!(WakeCause::Alert.priority() > WakeCause::Hung.priority());
         assert!(WakeCause::Hung.priority() > WakeCause::Done.priority());
+    }
+    #[test]
+    fn wake_info_reports_pane_id_and_non_empty_label() {
+        let node = NodeId::random();
+        let mut spec = RunSpec {
+            queue: None,
+            named_session: false,
+            run_name: None,
+            memo_title: String::new(),
+            memo_sha256: String::new(),
+            is_test: false,
+            tags: vec![],
+            id: RunId::random(),
+            session: Session {
+                id: SessionId::random(),
+                name: "s".into(),
+                compute_node_id: node,
+                session_dir: "/tmp".into(),
+            },
+            agent_node_id: node,
+            command: vec!["run".into()],
+            resume_cmd: None,
+            profile: "cpu-strict".into(),
+            memo_path: "memo.md".into(),
+            console: Some(ConsoleRef {
+                driver: "herdr".into(),
+                target: "label:a2-codex-123".into(),
+                pane_id: Some("w1:p1".into()),
+                agent: AgentType::Codex,
+                account_id: "acct".into(),
+            }),
+            reset_session: false,
+            no_wake: false,
+            continued_from: None,
+        };
+        assert_eq!(
+            spec.wake_info(),
+            serde_json::json!({
+                "driver": "herdr",
+                "pane_id": "w1:p1",
+                "label": "a2-codex-123",
+                "agent": "CODEX",
+                "account_id": "acct",
+            })
+        );
+        spec.console.as_mut().unwrap().target = "label:   ".into();
+        let info = spec.wake_info();
+        assert_eq!(info["pane_id"], "w1:p1");
+        assert!(info.get("label").is_none());
+
+        spec.console = Some(ConsoleRef {
+            driver: "tmux".into(),
+            target: "%3".into(),
+            pane_id: None,
+            agent: AgentType::ClaudeCode,
+            account_id: "acct".into(),
+        });
+        let info = spec.wake_info();
+        assert_eq!(info["pane_id"], "%3");
+        assert!(info.get("label").is_none());
+
+        spec.no_wake = true;
+        assert_eq!(spec.wake_info(), serde_json::Value::Null);
     }
 }

@@ -1046,8 +1046,9 @@ async fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
             .trim()
             .to_owned()
     });
+    let wake = saved.wake_info();
     Ok(
-        json!({"hostname":hostname,"run_id":id,"state":record.status,"queue":saved.queue,"is_test":saved.is_test,"tags":saved.tags,"session_id":saved.session.id,"session_name":saved.session.name,"run_name":saved.run_name,"memo_title":saved.memo_title}),
+        json!({"hostname":hostname,"run_id":id,"state":record.status,"queue":saved.queue,"is_test":saved.is_test,"tags":saved.tags,"session_id":saved.session.id,"session_name":saved.session.name,"run_name":saved.run_name,"memo_title":saved.memo_title,"no_wake":saved.no_wake,"wake":wake}),
     )
 }
 pub async fn daemon() -> Result<()> {

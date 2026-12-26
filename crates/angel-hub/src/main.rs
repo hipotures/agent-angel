@@ -294,6 +294,30 @@ const RUNS_SQL: &str = "SELECT json_object(
     'started_at',r.started_at,'finished_at',r.finished_at,
     'pause_requested',json(iif(r.pause_requested,'true','false')),
     'stop_requested',json(iif(r.stop_requested,'true','false')),
+    'no_wake',json(iif(coalesce(json_extract(r.spec,'$.no_wake'),0)=1,'true','false')),
+    'wake',CASE WHEN coalesce(json_extract(r.spec,'$.no_wake'),0)=0 AND json_extract(r.spec,'$.console') IS NOT NULL THEN
+      json_patch(
+        json_object(
+          'driver',json_extract(r.spec,'$.console.driver'),
+          'agent',json_extract(r.spec,'$.console.agent'),
+          'account_id',json_extract(r.spec,'$.console.account_id')
+        ),
+        json_patch(
+          CASE WHEN coalesce(
+              CASE WHEN trim(json_extract(r.spec,'$.console.pane_id'))!='' THEN json_extract(r.spec,'$.console.pane_id') END,
+              CASE WHEN substr(json_extract(r.spec,'$.console.target'),1,6)!='label:' AND trim(json_extract(r.spec,'$.console.target'))!='' THEN json_extract(r.spec,'$.console.target') END
+            ) IS NOT NULL
+            THEN json_object('pane_id',coalesce(
+              CASE WHEN trim(json_extract(r.spec,'$.console.pane_id'))!='' THEN json_extract(r.spec,'$.console.pane_id') END,
+              CASE WHEN substr(json_extract(r.spec,'$.console.target'),1,6)!='label:' AND trim(json_extract(r.spec,'$.console.target'))!='' THEN json_extract(r.spec,'$.console.target') END
+            ))
+            ELSE json('{}') END,
+          CASE WHEN substr(json_extract(r.spec,'$.console.target'),1,6)='label:' AND trim(substr(json_extract(r.spec,'$.console.target'),7))!=''
+            THEN json_object('label',substr(json_extract(r.spec,'$.console.target'),7))
+            ELSE json('{}') END
+        )
+      )
+    END,
     'wake_state',(SELECT state FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1),
     'wake_id',(SELECT id FROM wakes WHERE run_id=r.id ORDER BY rowid DESC LIMIT 1),
     'wakes',json((SELECT json_group_array(json_object('id',id,'run_id',run_id,'account_id',account_id,'state',state,

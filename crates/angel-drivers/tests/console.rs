@@ -17,6 +17,7 @@ fn herdr_uses_native_prompt_and_tmux_delays_enter() {
                     let console = ConsoleRef {
                         driver: name.into(),
                         target: "test-pane".into(),
+                        pane_id: None,
                         agent: AgentType::Codex,
                         account_id: "test".into(),
                     };
@@ -78,6 +79,7 @@ fn herdr_pane_registry_selects_agent_and_account() {
             .block_on(Terminal::new("herdr").unwrap().detect_current())
             .unwrap();
         assert_eq!(console.target, std::env::var("HERDR_PANE_ID").unwrap());
+        assert_eq!(console.pane_id, Some(console.target.clone()));
         assert_eq!(
             console.agent,
             match expected.to_str().unwrap() {
@@ -170,6 +172,7 @@ fn herdr_waits_for_unsent_draft_to_clear() {
                 let c = ConsoleRef {
                     driver: "herdr".into(),
                     target: "test-pane".into(),
+                    pane_id: None,
                     agent: AgentType::Antigravity,
                     account_id: "test".into(),
                 };
@@ -238,12 +241,14 @@ fn herdr_wakes_recreated_pane_by_label() {
                 let original = ConsoleRef {
                     driver: "herdr".into(),
                     target: "w1:p1".into(),
+                    pane_id: None,
                     agent: AgentType::Antigravity,
                     account_id: "test".into(),
                 };
                 let mut first = original.clone();
                 driver.bind_pane(&mut first).await.unwrap();
                 assert!(first.target.starts_with("label:a2-agy-"));
+                assert_eq!(first.pane_id.as_deref(), Some("w1:p1"));
                 let mut second = original;
                 driver.bind_pane(&mut second).await.unwrap();
                 assert_eq!(first, second);
@@ -268,6 +273,7 @@ fn herdr_wakes_recreated_pane_by_label() {
                 assert!(driver.guarded(&first, "missing").await.is_err());
                 driver.bind_pane(&mut recreated).await.unwrap();
                 assert_eq!(recreated.target, "label:other-agent");
+                assert_eq!(recreated.pane_id.as_deref(), Some("w2:p9"));
                 assert_eq!(
                     fs::read_to_string(dir.join("delivered")).unwrap(),
                     "w2:p9\n"

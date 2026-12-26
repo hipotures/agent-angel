@@ -295,13 +295,22 @@ impl Terminal {
 
     /// Persist the pane's label for future wakes, even if its ID changes.
     pub async fn bind_pane(&self, c: &mut ConsoleRef) -> Result<()> {
-        if !self.0 || c.target.starts_with("label:") {
+        if !self.0 {
+            if c.pane_id.is_none() && !c.target.trim().is_empty() {
+                c.pane_id = Some(c.target.clone());
+            }
             return Ok(());
         }
+        if c.target.starts_with("label:") {
+            let resolved = self.resolve_pane(c).await?;
+            c.pane_id = Some(resolved.target);
+            return Ok(());
+        }
+        let pane_id = c.target.clone();
         let panes = Self::panes().await?;
         let pane = panes
             .iter()
-            .find(|p| p["pane_id"].as_str() == Some(&c.target))
+            .find(|p| p["pane_id"].as_str() == Some(&pane_id))
             .ok_or(Error::Invalid("calling Herdr pane missing"))?;
         let label = pane["label"]
             .as_str()
@@ -324,11 +333,12 @@ impl Terminal {
                 AgentType::Antigravity => "agy",
             };
             let label = format!("a2-{agent}-{}", &RunId::random().to_string()[..12]);
-            call("herdr", &["pane", "rename", &c.target, &label]).await?;
+            call("herdr", &["pane", "rename", &pane_id, &label]).await?;
             label
         };
         let mut bound = c.clone();
         bound.target = format!("label:{label}");
+        bound.pane_id = Some(pane_id);
         if self.resolve_pane(&bound).await?.target != c.target {
             return Err(Error::Invalid("Herdr pane changed during binding"));
         }
@@ -496,6 +506,7 @@ impl ConsoleDriver for Terminal {
         }
         let known = registered.or(explicit);
         let mut c = ConsoleRef {
+            pane_id: Some(target.clone()),
             target,
             driver: if self.0 { "herdr" } else { "tmux" }.into(),
             agent: known.unwrap_or(AgentType::Codex),
