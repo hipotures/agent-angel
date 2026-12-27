@@ -7,22 +7,39 @@ pub(super) fn health_url(configured: &str, home: &Path) -> Result<String> {
     if configured != DEFAULT_HEALTH_URL {
         return Ok(configured.to_owned());
     }
-    let path = home.join(".config/visualis/source.env");
+    let path = [
+        home.join(".config/visualis/source.env"),
+        home.join(".config/machina-visualis/source.env"),
+    ]
+    .into_iter()
+    .find(|path| path.exists());
+    let Some(path) = path else {
+        return Ok(configured.to_owned());
+    };
     let config = match fs::read_to_string(path) {
         Ok(config) => config,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(configured.to_owned()),
         Err(e) => return Err(e).context("read Visualis source configuration"),
     };
+    let key = if config
+        .lines()
+        .any(|line| line.starts_with("VISUALIS_SOURCE_BIND="))
+    {
+        "VISUALIS_SOURCE_BIND"
+    } else {
+        "MV_SOURCE_BIND"
+    };
+    let prefix = format!("{key}=");
     let mut bindings = config
         .lines()
-        .filter_map(|line| line.strip_prefix("VISUALIS_SOURCE_BIND="));
+        .filter_map(|line| line.strip_prefix(&prefix));
     let mut addr: std::net::SocketAddr = bindings
         .next()
         .and_then(|value| value.parse().ok())
-        .context("invalid VISUALIS_SOURCE_BIND")?;
+        .with_context(|| format!("invalid {key}"))?;
     ensure!(
         bindings.next().is_none() && addr.port() != 0,
-        "invalid VISUALIS_SOURCE_BIND"
+        "invalid {key}"
     );
     if addr.ip().is_unspecified() {
         addr.set_ip(if addr.is_ipv4() {
@@ -43,13 +60,22 @@ fn registered_id(run_id: RunId, registration: &str) -> Option<String> {
     }
 }
 
+fn registered_experiment_in(dir: &Path, run_id: RunId) -> Option<String> {
+    for rel in [".a2/visualis-experiment", ".a2/mv-experiment"] {
+        let registration = dir.join(rel);
+        let registered = fs::symlink_metadata(&registration)
+            .ok()
+            .filter(|m| m.is_file() && m.len() <= 256)
+            .and_then(|_| fs::read_to_string(registration).ok());
+        if let Some(id) = registered.and_then(|text| registered_id(run_id, &text)) {
+            return Some(id);
+        }
+    }
+    None
+}
+
 fn registered_experiment(r: &Record) -> Option<String> {
-    let registration = r.path().join(".a2/mv-experiment");
-    let registered = fs::symlink_metadata(&registration)
-        .ok()
-        .filter(|m| m.is_file() && m.len() <= 256)
-        .and_then(|_| fs::read_to_string(registration).ok())?;
-    registered_id(r.spec.id, &registered)
+    registered_experiment_in(r.path(), r.spec.id)
 }
 
 pub(super) fn uses_visualis(r: &Record) -> bool {
@@ -69,15 +95,29 @@ struct Outage {
 
 pub(super) struct Availability {
     marker: PathBuf,
+    legacy_marker: Option<PathBuf>,
     outage: Option<Outage>,
 }
 
 impl Availability {
     pub(super) fn load(marker: PathBuf) -> Self {
+        Self::load_inner(marker, None)
+    }
+
+    pub(super) fn load_with_legacy(marker: PathBuf, legacy_marker: PathBuf) -> Self {
+        Self::load_inner(marker, Some(legacy_marker))
+    }
+
+    fn load_inner(marker: PathBuf, legacy_marker: Option<PathBuf>) -> Self {
         let outage = fs::read(&marker)
             .ok()
+            .or_else(|| legacy_marker.as_ref().and_then(|p| fs::read(p).ok()))
             .and_then(|bytes| from_slice(&bytes).ok());
-        Self { marker, outage }
+        Self {
+            marker,
+            legacy_marker,
+            outage,
+        }
     }
 
     pub(super) fn has_outage(&self) -> bool {
@@ -109,11 +149,14 @@ impl Availability {
         errors: &Value,
     ) -> Option<(EventId, ProbeReport)> {
         if errors.as_object().is_some_and(|errors| errors.is_empty()) {
-            if self.outage.take().is_some()
-                && let Err(e) = fs::remove_file(&self.marker)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("remove telemetry outage marker: {e}");
+            if self.outage.take().is_some() {
+                for path in std::iter::once(&self.marker).chain(self.legacy_marker.iter()) {
+                    if let Err(e) = fs::remove_file(path)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        eprintln!("remove telemetry outage marker: {e}");
+                    }
+                }
             }
             return None;
         }
@@ -181,6 +224,8 @@ pub(super) async fn rejection(r: &Record) -> Option<ProbeReport> {
                 "--user",
                 "-u",
                 "visualis-source.service",
+                "-u",
+                "mv-source.service",
                 "--since",
                 &since,
                 "--grep",
@@ -244,6 +289,14 @@ mod tests {
         );
         fs::write(&config, "VISUALIS_SOURCE_BIND=invalid\n").unwrap();
         assert!(health_url(DEFAULT_HEALTH_URL, &home).is_err());
+        fs::remove_file(&config).unwrap();
+        let legacy = home.join(".config/machina-visualis/source.env");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "MV_SOURCE_BIND=127.0.0.1:8791\n").unwrap();
+        assert_eq!(
+            health_url(DEFAULT_HEALTH_URL, &home).unwrap(),
+            "http://127.0.0.1:8791/health"
+        );
         fs::remove_dir_all(home).unwrap();
     }
 
@@ -260,6 +313,40 @@ mod tests {
             registered_id(run, &format!("{} custom-id", RunId::random())),
             None
         );
+        let dir = env::temp_dir().join(EventId::random().to_string());
+        fs::create_dir_all(dir.join(".a2")).unwrap();
+        fs::write(dir.join(".a2/mv-experiment"), format!("{run} legacy-exp\n")).unwrap();
+        assert_eq!(
+            registered_experiment_in(&dir, run),
+            Some("legacy-exp".into())
+        );
+        fs::write(
+            dir.join(".a2/visualis-experiment"),
+            format!("{run} new-exp\n"),
+        )
+        .unwrap();
+        assert_eq!(registered_experiment_in(&dir, run), Some("new-exp".into()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn availability_loads_and_clears_legacy_marker() {
+        let dir = env::temp_dir().join(EventId::random().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("visualis-outage.json");
+        let legacy = dir.join("mv-outage.json");
+        let start = 2_000_000;
+        let missing = json!({"visualis_source":"timeout"});
+        let mut old = Availability::load(legacy.clone());
+        assert!(old.observe(start, "visualis", &missing).is_none());
+        assert!(legacy.exists());
+        let mut migrated = Availability::load_with_legacy(current.clone(), legacy.clone());
+        assert!(migrated.has_outage());
+        assert!(migrated.observe(start + 300_000, "visualis", &missing).is_some());
+        assert!(migrated.observe(start + 301_000, "visualis", &json!({})).is_none());
+        assert!(!current.exists());
+        assert!(!legacy.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

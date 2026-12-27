@@ -645,7 +645,10 @@ async fn monitor(
     let mut progress_value = None;
     let mut resource_availability =
         telemetry::Availability::load(dir(id).join("resource-outage.json"));
-    let mut visualis_availability = telemetry::Availability::load(dir(id).join("mv-outage.json"));
+    let mut visualis_availability = telemetry::Availability::load_with_legacy(
+        dir(id).join("visualis-outage.json"),
+        dir(id).join("mv-outage.json"),
+    );
     let mut publishes_visualis = visualis_availability.has_outage();
     let mut last = None;
     let exit = loop {
@@ -857,18 +860,20 @@ async fn monitor(
                         .await
                     {
                         Ok(response) if response.status().is_success() => json!({}),
-                        Ok(response) => json!({"mv_source":format!("HTTP {}", response.status())}),
-                        Err(e) => json!({"mv_source":e.without_url().to_string()}),
+                        Ok(response) => {
+                            json!({"visualis_source":format!("HTTP {}", response.status())})
+                        }
+                        Err(e) => json!({"visualis_source":e.without_url().to_string()}),
                     },
-                    Err(e) => json!({"mv_source":e.to_string()}),
+                    Err(e) => json!({"visualis_source":e.to_string()}),
                 };
-                metrics["mv_source"] = json!(errors == json!({}));
+                metrics["visualis_source"] = json!(errors == json!({}));
                 publishes_visualis |= p.seccomp == "none" && telemetry::uses_visualis(&r);
                 if publishes_visualis
                     && let Some((event_id, report)) =
                         visualis_availability.observe(now(), "visualis", &errors)
                 {
-                    metrics["mv_telemetry"] = report.details_json.clone();
+                    metrics["visualis_telemetry"] = report.details_json.clone();
                     let _ = summary(&r, &report.code, &metrics, peak);
                     match n.emit_with_id(event_id, EventBody::Alert { run_id: id, report }) {
                         Ok(()) => visualis_availability.mark_reported(),

@@ -50,23 +50,42 @@ fn supports_literal_scope_arguments() -> bool {
 
 // The Visualis installer writes an absolute, unquoted VISUALIS_SPOOL into its private
 // service environment. Read only that setting; never source the file or
-// propagate the source's authentication token into a workload.
+// propagate the source's authentication token into a workload. Fall back to the
+// legacy Machina Visualis config path and MV_SPOOL key during migration.
 pub fn visualis_spool(home: &Path) -> Result<Option<PathBuf>> {
-    let config = home.join(".config/visualis/source.env");
+    let config = [
+        home.join(".config/visualis/source.env"),
+        home.join(".config/machina-visualis/source.env"),
+    ]
+    .into_iter()
+    .find(|path| path.exists());
+    let Some(config) = config else {
+        return Ok(None);
+    };
     let content = match fs::read_to_string(&config) {
         Ok(content) => content,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(err(format!("Visualis source configuration: {e}"))),
     };
+    let key = if content.lines().any(|line| line.starts_with("VISUALIS_SPOOL=")) {
+        "VISUALIS_SPOOL"
+    } else {
+        "MV_SPOOL"
+    };
+    let prefix = format!("{key}=");
     let mut values = content
         .lines()
-        .filter_map(|line| line.strip_prefix("VISUALIS_SPOOL="));
+        .filter_map(|line| line.strip_prefix(&prefix));
     let value = values
         .next()
         .ok_or(Error::Invalid("missing VISUALIS_SPOOL in source.env"))?;
     let path = PathBuf::from(value);
     if values.next().is_some() || !path.is_absolute() || value.chars().any(char::is_control) {
-        return Err(Error::Invalid("VISUALIS_SPOOL must be one absolute path"));
+        return Err(if key == "MV_SPOOL" {
+            Error::Invalid("MV_SPOOL must be one absolute path")
+        } else {
+            Error::Invalid("VISUALIS_SPOOL must be one absolute path")
+        });
     }
     let canonical = path
         .canonicalize()
@@ -403,6 +422,22 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.root).unwrap();
         }
+    }
+
+    #[test]
+    fn visualis_spool_falls_back_to_legacy_config() {
+        let f = Fixture::new();
+        fs::remove_file(&f.config).unwrap();
+        let legacy = f.home.join(".config/machina-visualis/source.env");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, format!("MV_SPOOL={}\n", f.spool.display())).unwrap();
+        let path = f.spool.to_str().unwrap();
+        let argv = f.command("none").unwrap().argv;
+        assert!(argv.windows(3).any(|w| w == ["--bind", path, path]));
+        assert!(
+            argv.windows(3)
+                .any(|w| w == ["--setenv", "VISUALIS_SPOOL", path])
+        );
     }
 
     #[test]

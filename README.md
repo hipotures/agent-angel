@@ -479,7 +479,7 @@ The node checks the local visualis-source user journal every 30 seconds for reta
 measurement files associated with the running experiment, since that run
 started. The default experiment ID is the value of `A2_RUN_ID`. If the producer
 uses a different experiment ID (including after a resume), it should atomically
-write `.a2/mv-experiment` in its session directory with a single line containing
+write `.a2/visualis-experiment` (legacy `.a2/mv-experiment` is still accepted) in its session directory with a single line containing
 `A2_RUN_ID`, a space, and the actual experiment ID before publishing telemetry.
 The node ignores registrations for previous runs. It sends at most one
 `TELEMETRY_REJECTED` warning per run, with the source diagnostic in the Hub event
