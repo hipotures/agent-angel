@@ -125,8 +125,13 @@ Antigravity provider in Agent Accounts. If that profile has no account identity,
 its display name can be the exact email address. Set `A2_AGENT` to `codex`, `claude`,
 `gemini`, `agy` or `antigravity` if
 automatic agent detection is unavailable. A conflicting Herdr agent is rejected.
-Replace `--no-wake` with `--reset-session`. The agent ends its turn when the
-node accepts the submission. Installation registers the
+Omit `--no-wake` to receive a wakeup in the calling pane. Do not pass
+`--reset-session` by default: after the calling pane goes idle, it sends
+`/clear` (or `/new` for Codex) to that same pane. Only use it when you
+explicitly want to clear the submitting pane's conversation between long
+autonomous steps (reloading state from `memo.md`, `LEARNED.md` and
+`.a2/summary.txt`). The agent ends its turn when the node accepts the
+submission. Installation registers the
 [a2 skill](skills/a2/SKILL.md) in the user-level discovery directories:
 
 - Codex, Gemini CLI and Antigravity CLI: `~/.agents/skills/a2/SKILL.md`.

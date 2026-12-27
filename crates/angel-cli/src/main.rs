@@ -73,6 +73,7 @@ enum Cmd {
         session_dir: PathBuf,
         #[arg(long)]
         profile: Option<String>,
+        /// Clear the calling pane's chat (/clear, or /new for Codex) after the turn ends. Omit for interactive work and tests.
         #[arg(long)]
         reset_session: bool,
         #[arg(long)]
