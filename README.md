@@ -128,9 +128,12 @@ automatic agent detection is unavailable. A conflicting Herdr agent is rejected.
 Omit `--no-wake` to receive a wakeup in the calling pane. Do not pass
 `--reset-session` by default: after the calling pane goes idle, it sends
 `/clear` (or `/new` for Codex) to that same pane. Only use it when you
-explicitly want to clear the submitting pane's conversation between long
-autonomous steps (reloading state from `memo.md`, `LEARNED.md` and
-`.a2/summary.txt`). The agent ends its turn when the node accepts the
+explicitly want to clear the submitting pane's conversation—such as long
+autonomous runs (an hour or more) with a large context, where waking after
+prompt cache expiry would re-send and re-cache the whole thread at full
+input-token price instead of cache-read price (often up to ~10× more
+expensive)—and reload state from `memo.md`, `LEARNED.md` and
+`.a2/summary.txt`. The agent ends its turn when the node accepts the
 submission. Installation registers the
 [a2 skill](skills/a2/SKILL.md) in the user-level discovery directories:
 
