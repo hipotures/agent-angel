@@ -70,12 +70,12 @@ fn submit_pause_stop_continue_and_ack() -> Result<()> {
     let waiting = held.apply(WakeAction::Release)?;
     let mut quota = QuotaDecision {
         allowed: true,
-        remaining_5h_pct: Some(9.),
+        remaining_5h_pct: Some(4.),
         remaining_weekly_pct: Some(20.),
         retry_after_secs: None,
     };
     assert!(!quota_ready(&quota));
-    quota.remaining_5h_pct = Some(15.);
+    quota.remaining_5h_pct = Some(5.);
     assert!(quota_ready(&quota));
     let ready = waiting.apply(WakeAction::QuotaGranted)?;
     assert_eq!(

@@ -67,6 +67,7 @@ h2 {margin:0}
 }
 
 .test-setting {margin-top:16px;cursor:pointer}
+.quota-disabled-toggle {gap:6px;white-space:nowrap;cursor:pointer;font-size:var(--tm-text-sm);color:var(--tm-text-2)}
 .session-link a {position:relative;z-index:1}
 #timeline-list .tm-region__head .tm-panel__actions {margin-inline-start:auto;gap:var(--tm-space-2)}
 #timeline-list [data-zoom-controls] {flex-wrap:nowrap}

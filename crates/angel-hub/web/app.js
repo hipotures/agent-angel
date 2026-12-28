@@ -63,7 +63,16 @@ const columns = {
   sessions:{tags:'Tags',name:'Session',display_name:'Title',hostname:'Node',activity:'Status',queue:'Queue',run_count:'Runs',memo_title:'Last memo',created_at:'Created',closed_at:'Closed',id:'Session ID'},
   nodes: {hostname:'Node',status:'Status',last_seen_at:'Last seen',capabilities:'Capabilities',id:'Node ID'},
   runs: {...shared,step:'Step',state:'State',queue:'Queue',stop_reason:'Stop requested because',started_at:'Start',finished_at:'Finished',exit_code:'Exit code',fail_reason:'Failure reason',wake_state:'Wake',memo_path:'Memo path',memo_sha256:'Memo SHA-256',account_id:'Account',account_name:'Account name'},
-  wakes: {...shared,account_id:'Account',account_name:'Account name',state:'State',event_type:'Event',attempts:'Attempts',next_attempt_at:'Next attempt',last_error:'Last error',id:'Wake ID'}
+  wakes: {...shared,account_id:'Account',account_name:'Account name',state:'State',event_type:'Event',attempts:'Attempts',next_attempt_at:'Next attempt',last_error:'Last error',id:'Wake ID'},
+  quotas: {provider:'Provider',display_name:'Profile',email:'Email',status:'Status',remaining_5h_pct:'5h remaining',remaining_weekly_pct:'Weekly remaining',required_pct:'Required',retry_after_secs:'Retry after',error:'Error',id:'Profile ID'}
+};
+const formatPct = value => typeof value === 'number' && Number.isFinite(value) ? value.toFixed(1)+'%' : '—';
+const quotaStatusLabel = status => ({ok:'OK',low:'LOW',exhausted:'EXHAUSTED',stale:'STALE',missing:'MISSING',disabled:'DISABLED',error:'ERROR'})[status] || String(status || 'unknown').toUpperCase();
+let quotasData = [], quotasError = '', quotasFetchedAt = 0, quotasLoaded = false;
+const showDisabledQuotas = $('#show-disabled-quotas');
+showDisabledQuotas.onchange = () => {
+  quotasFetchedAt = 0;
+  refresh();
 };
 const short = value => value?.slice(0,8) || '—';
 const stepName = run => run.run_name || (run.step ? '#'+run.step : 'Run');
@@ -175,7 +184,7 @@ function setStatus(state, message) {
   alert.hidden=state!=='error';
   if (!alert.hidden) alert.replaceChildren(alertBox(message,'Refresh to retry the connection.','warning').box);
 }
-const labels = {dashboard:'Dashboard',sessions:'Sessions',nodes:'Nodes',runs:'Runs',wakes:'Wakes'};
+const labels = {dashboard:'Dashboard',sessions:'Sessions',nodes:'Nodes',runs:'Runs',wakes:'Wakes',quotas:'Quotas'};
 const keyOf = row => row.id ?? row.run_id;
 const display = (row,key) => ['id','session_id','run_id','node_id'].includes(key) ? short(row[key])
   : key==='memo_sha256' ? row[key]?.slice(0,12) || '—'
@@ -476,15 +485,16 @@ function field(label,value) {
   return box;
 }
 function badgeClass(state) {
-  const tones={DONE:'success',ACKED:'success',APPROVED:'success',ACTIVE:'success',
+  const tones={DONE:'success',ACKED:'success',APPROVED:'success',ACTIVE:'success',ok:'success',
     RUNNING:'info',WAKING:'info',READY_TO_WAKE:'info',FAILED:'danger',HUNG:'danger',
-    REVOKED:'danger',WAITING_QUOTA:'warning',HELD:'warning',PAUSED:'warning'};
+    REVOKED:'danger',exhausted:'danger',error:'danger',
+    WAITING_QUOTA:'warning',HELD:'warning',PAUSED:'warning',low:'warning',stale:'warning',missing:'warning'};
   return 'tm-badge tm-badge--'+(tones[state]||'pending');
 }
 function markState(state) {
-  if (['DONE','ACKED','APPROVED','ACTIVE'].includes(state)) return 'complete';
-  if (['FAILED','HUNG','REVOKED'].includes(state)) return 'error';
-  if (['WAITING_QUOTA','HELD','PAUSED'].includes(state)) return 'warning';
+  if (['DONE','ACKED','APPROVED','ACTIVE','ok'].includes(state)) return 'complete';
+  if (['FAILED','HUNG','REVOKED','exhausted','error'].includes(state)) return 'error';
+  if (['WAITING_QUOTA','HELD','PAUSED','low','stale','missing'].includes(state)) return 'warning';
   if (['READY_TO_WAKE','WAKING','RUNNING'].includes(state)) return 'active';
   return 'pending';
 }
@@ -576,13 +586,14 @@ function showDetails(record) {
   const wakes=run ? (run.wakes || snapshot?.wakes.filter(w=>w.run_id===run.run_id && w.state!=='ACKED') || []) : wake ? [wake] : [];
   const alertPane=$('#detail-alerts');
   const reasons=run ? [['Pause',run.pause_reason],['Stop requested',run.stop_reason],['Failure',run.fail_reason],
-    ['Alert',run.alert && [run.alert.code,run.alert.summary].filter(Boolean).join(' · ')]] : [];
+    ['Alert',run.alert && [run.alert.code,run.alert.summary].filter(Boolean).join(' · ')]]
+    : view==='quotas' && record.error ? [['Quota error',record.error]] : [];
   const alerts=reasons.filter(([,value])=>value);
   const signature=JSON.stringify([alerts,wakes,zonePicker.value]);
   if (alertPane.dataset.signature!==signature) {
     alertPane.dataset.signature=signature;
     alertPane.replaceChildren(...alerts.map(([label,value])=>{
-      return alertBox(label,value,label==='Failure'?'danger':'warning').box;
+      return alertBox(label,value,['Failure','Quota error'].includes(label)?'danger':'warning').box;
     }),...wakes.map(wakeBanner));
   }
   alertPane.hidden=!alerts.length && !wakes.length;
@@ -592,6 +603,22 @@ function showDetails(record) {
       field('Started',date(run.started_at)),field('Finished',run.finished_at?date(run.finished_at):run.state==='RUNNING'?'Running…':'—'),
       field('Duration',duration(run)));
     grid.lastChild.lastChild.id='duration-value';
+  } else if (view==='quotas') {
+    const quotaEntries=[
+      ['Provider',record.provider || '—',''],
+      ['Profile',record.display_name || record.id,''],
+      ['Email',record.email || '—',''],
+      ['Status',quotaStatusLabel(record.status),''],
+      ['Enabled',record.enabled?'Yes':'No',''],
+      ['5h remaining',formatPct(record.remaining_5h_pct),'tm-mono'],
+      ['Weekly remaining',formatPct(record.remaining_weekly_pct),'tm-mono'],
+      ['Required minimum',formatPct(record.required_pct),'tm-mono'],
+      ['Retry after',record.retry_after_secs!=null?record.retry_after_secs+'s':'—','tm-mono'],
+      ['Profile ID',record.id,'tm-mono']
+    ];
+    $('#general-fields').replaceChildren(...quotaEntries.flatMap(([label,val,cls])=>[
+      element('dt',label,'tm-field__label'),element('dd',val,cls)
+    ]));
   } else {
     const keys=wake ? ['hostname','account_id','created_at','memo_title'] : Object.keys(columns.nodes);
     $('#general-fields').replaceChildren(...keys.flatMap(key=>[
@@ -887,24 +914,28 @@ function drawList() {
   if (sessionName) {drawTimeline();return;}
   const query=$('#search').value.toLowerCase().trim();
   const matches=(row,fields)=>tagMatches(row,query) ?? (tagsOf(row).join(' ').includes(query) || Object.keys(fields).some(k=>String(row[k]??'').toLowerCase().includes(query)));
+  const isClientList=view==='nodes' || view==='quotas';
   const all=snapshot?.[view] ?? [];
-  if (view==='nodes') filterOptions(all);
+  if (isClientList) filterOptions(all);
   else if (pageData) filterOptions(pageData.states.map(state=>({state,tags:pageData.tags})));
-  const records=view==='nodes' ? all.filter(row=>filterRecord(row) && (!query || matches(row,columns[view]))) : all;
+  const records=isClientList ? all.filter(row=>filterRecord(row) && (!query || matches(row,columns[view]))) : all;
   const current=records.find(r=>keyOf(r)===selected) ?? (selectPageEnd?records.at(-1):records[0]);
   selectPageEnd=false;
   if (selected!==(current && keyOf(current))) setText($('#message'),'');
   selected=current && keyOf(current);
-  const headers={sessions:['Session','Node','Status','Runs','Tags'],nodes:['Node','Status','Last seen'],runs:['Run / session','Node','Status','Started','Tags'],wakes:['Run / session','Status','Event','Attempts','Tags']};
-  tableHead($('#list-head'),headers[view],['Runs','Attempts']);
+  const headers={sessions:['Session','Node','Status','Runs','Tags'],nodes:['Node','Status','Last seen'],runs:['Run / session','Node','Status','Started','Tags'],wakes:['Run / session','Status','Event','Attempts','Tags'],quotas:['Profile','Provider','Status','5h','Week','Note']};
+  tableHead($('#list-head'),headers[view],['Runs','Attempts','5h','Week']);
   const list=$('#list');
   const focused=document.activeElement?.closest('#list tr')?.dataset.id;
   list.replaceChildren(...records.map(record=>{
     const id=keyOf(record), row=element('tr','');
     row.dataset.id=id;
-    const name=view==='sessions'?record.display_name || record.name:view==='nodes'?record.hostname:stepName(record);
+    const name=view==='sessions'?record.display_name || record.name:view==='nodes'?record.hostname:view==='quotas'?record.display_name || record.id:stepName(record);
     const primary=rowCell(row,detailsButton(id,name,view==='sessions'?'timeline-list':'detail'),'tm-cell-primary');
-    primary.firstChild.dataset.tmTip=[record.name || record.run_id || id,record.memo_title,record.fail_reason,record.stop_reason].filter(Boolean).join(' · ');
+    primary.firstChild.dataset.tmTip=[record.name || record.run_id || id,record.email,record.memo_title,record.fail_reason,record.stop_reason,record.error].filter(Boolean).join(' · ');
+    if (view==='quotas' && record.email) {
+      primary.append(element('span',record.email,'tm-table__secondary'));
+    }
     if (view==='runs' || view==='wakes') {
       const session=element('span','','tm-table__secondary session-link');
       sessionLink(session,record.session_name,record);
@@ -915,14 +946,21 @@ function drawList() {
       const node=rowCell(row,record.hostname);
       if (record.queue) node.append(element('span',record.queue,'tm-table__secondary'));
     }
+    if (view==='quotas') rowCell(row,record.provider || '—');
     const state=recordState(record);
-    const stateCell=rowCell(row,element('span',state,badgeClass(state)));
+    const stateCell=rowCell(row,element('span',view==='quotas'?quotaStatusLabel(state):state,badgeClass(state)));
     if (view==='runs' && record.wake_state && record.wake_state!=='ACKED') stateCell.append(element('span',record.wake_state,badgeClass(record.wake_state)));
     if (view==='nodes') rowCell(row,date(record.last_seen_at),'tm-mono');
     if (view==='sessions') rowCell(row,record.run_count,'tm-num');
     if (view==='runs') rowCell(row,date(record.started_at),'tm-mono');
     if (view==='wakes') {rowCell(row,wakeError(record) || record.event_type);rowCell(row,record.attempts,'tm-num');}
-    if (view!=='nodes') {
+    if (view==='quotas') {
+      rowCell(row,formatPct(record.remaining_5h_pct),'tm-mono tm-num');
+      rowCell(row,formatPct(record.remaining_weekly_pct),'tm-mono tm-num');
+      const note=record.error || (record.retry_after_secs!=null?'retry '+record.retry_after_secs+'s':record.status==='disabled'?'disabled':'—');
+      rowCell(row,note);
+    }
+    if (!isClientList) {
       const tags=rowCell(row,'');
       tags.append(...tagsOf(record).map(tagChip));
     }
@@ -933,9 +971,9 @@ function drawList() {
   }));
   if (focused) Array.from(list.rows).find(row=>row.dataset.id===focused)?.querySelector('button').focus({preventScroll:true});
   setText($('#records-title'),labels[view]);
-  setText($('#record-count'),records.length+' of '+(view==='nodes'?all.length:pageData?.total ?? 0));
-  pagination($('#records-pagination'),view==='nodes'?null:pageData,changePage);
-  setText($('#empty'),records.length?'':!snapshot?'No data':'No matching records');
+  setText($('#record-count'),records.length+' of '+(isClientList?all.length:pageData?.total ?? 0));
+  pagination($('#records-pagination'),isClientList?null:pageData,changePage);
+  setText($('#empty'),records.length?'':view==='quotas' && quotasError?quotasError:!snapshot?'No data':'No matching records');
   if (view==='sessions') {
     showDetails(null);
     selectTimeline(current?.name || '');
@@ -1179,6 +1217,8 @@ function navigate() {
   }
   $('#dashboard').hidden = view!=='dashboard';
   $('#filter').hidden = view==='dashboard';
+  $('#tag-filter').hidden = view==='quotas' || view==='nodes';
+  $('#quota-disabled-wrap').hidden = view!=='quotas';
   if (sessionName) $('#timeline-filter').append($('#filter'));
   else $('#records-title').parentElement.after($('#filter'));
   const listOrigin=restore ?? (returning?overview:null);
@@ -1192,7 +1232,7 @@ function navigate() {
   $('#workspace').hidden = view==='dashboard';
   window.scrollTo(0,0);
   if (sessionName) selectTimeline(sessionName);
-  else if (view==='nodes' && snapshot) draw(snapshot);
+  else if ((view==='nodes' || view==='quotas') && snapshot) draw(snapshot);
   else {
     pageData=null;
     $('#records-pagination').hidden=true;
@@ -1268,11 +1308,16 @@ function drawChart() {
 }
 function draw({nodes,runs,wakes},previous) {
   setText($('#time'), 'Last updated · '+clock.format(lastUpdated));
-  for (const key of Object.keys(columns)) setText($('#'+key+'-count'),key==='nodes'?nodes.length:summaryData?.[key] ?? 0);
+  for (const key of Object.keys(columns)) {
+    const value = key==='nodes' ? nodes.length
+      : key==='quotas' ? (quotasLoaded ? quotasData.filter(q=>q.enabled!==false).length : '')
+      : summaryData?.[key] ?? 0;
+    setText($('#'+key+'-count'),value);
+  }
   if (sessionName) {drawTimeline();return;}
   if (view!=='dashboard') {
     if (view==='runs' && previous?.nodes!==nodes) memoActions(memoRun);
-    if (!previous || previous[view]!==snapshot[view]) drawList();
+    if (!previous || previous[view]!==snapshot[view] || (view==='quotas' && quotasError)) drawList();
     return;
   }
   if (!summaryData) return;
@@ -1349,9 +1394,30 @@ async function refresh() {
       if (!response.ok) throw Error(response.status);
       return response.json();
     };
+    const includeDisabled = showDisabledQuotas.checked;
+    const needQuotas = currentView==='quotas' || !quotasLoaded || (Date.now()-quotasFetchedAt>60000);
+    const loadQuotas = async () => {
+      if (!needQuotas) return;
+      try {
+        const response=await fetch('/api/v1/quotas'+(includeDisabled?'?include_disabled=true':''),{cache:'no-store',signal:AbortSignal.timeout(8000)});
+        const body=await response.json().catch(()=>({}));
+        if (!response.ok) throw Error(body.error || 'HTTP '+response.status);
+        quotasData=Array.isArray(body)?body:[];
+        quotasError='';
+        quotasLoaded=true;
+        quotasFetchedAt=Date.now();
+      } catch (err) {
+        if (currentView==='quotas' || !quotasLoaded) {
+          quotasError=err.message || 'Could not load quotas';
+          if (currentView==='quotas') quotasData=[];
+        }
+        quotasFetchedAt=Date.now();
+      }
+    };
     const [nodes,summary,data]=await Promise.all([
       get('nodes'),get('dashboard-summary?include_tests='+includeTests+'&range='+params.get('range')),
-      currentSession || collection==='nodes'?null:get('page/'+collection+'?'+params)
+      currentSession || collection==='nodes' || collection==='quotas'?null:get('page/'+collection+'?'+params),
+      loadQuotas()
     ]);
     if (showTests.checked!==includeTests || timeRange.value!==params.get('range') || view!==currentView || sessionName!==currentSession || refreshQueued) return;
     const previous=snapshot;
@@ -1362,8 +1428,9 @@ async function refresh() {
       pages[currentView]=data.page;
       if (currentView==='dashboard' && recentPageAnchor>=data.total) recentPageAnchor=(data.page-1)*data.size;
     }
-    snapshot={nodes,sessions:[],runs:[],wakes:[]};
+    snapshot={nodes,sessions:[],runs:[],wakes:[],quotas:quotasData};
     if (previous && JSON.stringify(previous.nodes)===JSON.stringify(nodes)) snapshot.nodes=previous.nodes;
+    if (previous && JSON.stringify(previous.quotas)===JSON.stringify(quotasData)) snapshot.quotas=previous.quotas;
     if (data) snapshot[collection]=samePage && previous ? previous[collection] : data.rows;
     lastUpdated = Date.now();
     draw(snapshot,previous);
@@ -1392,7 +1459,7 @@ timeRange.onchange=()=>{
   refresh();
 };
 function changeFilter() {
-  if (sessionName || view==='nodes') drawList();
+  if (sessionName || view==='nodes' || view==='quotas') drawList();
   else {pages[view]=1;refresh();}
 }
 $('#search').oninput = changeFilter;
