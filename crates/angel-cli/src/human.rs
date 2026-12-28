@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::io::IsTerminal;
 use time::{OffsetDateTime, macros::format_description};
 
 const RUN: &[(&str, &str)] = &[
@@ -134,9 +135,245 @@ fn table(rows: &[Value], cols: &[(&str, &str)]) {
         );
     }
 }
+struct Palette {
+    reset: &'static str,
+    bold: &'static str,
+    dim: &'static str,
+    green: &'static str,
+    red: &'static str,
+    yellow: &'static str,
+    cyan: &'static str,
+}
+
+impl Palette {
+    fn detect() -> Self {
+        let color =
+            std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+        Self::new(color)
+    }
+
+    fn new(color: bool) -> Self {
+        if color {
+            Self {
+                reset: "\x1b[0m",
+                bold: "\x1b[1m",
+                dim: "\x1b[2m",
+                green: "\x1b[1;32m",
+                red: "\x1b[1;31m",
+                yellow: "\x1b[1;33m",
+                cyan: "\x1b[1;36m",
+            }
+        } else {
+            Self {
+                reset: "",
+                bold: "",
+                dim: "",
+                green: "",
+                red: "",
+                yellow: "",
+                cyan: "",
+            }
+        }
+    }
+
+    fn section(&self, out: &mut Vec<String>, title: &str, first: bool) {
+        if !first {
+            out.push(String::new());
+        }
+        out.push(format!("{}{}{}", self.bold, title, self.reset));
+    }
+
+    fn row(&self, out: &mut Vec<String>, level: &str, label: &str, detail: &str) {
+        let color = match level {
+            "OK" => self.green,
+            "FAIL" => self.red,
+            "WARN" => self.yellow,
+            "INFO" => self.cyan,
+            _ => self.dim,
+        };
+        if detail.is_empty() {
+            out.push(format!("  {color}{level:<4}{}  {label}", self.reset));
+        } else {
+            out.push(format!(
+                "  {color}{level:<4}{}  {label:<10} {}{detail}{}",
+                self.reset, self.dim, self.reset
+            ));
+        }
+    }
+}
+
+fn short_path(path: &str) -> String {
+    if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok())
+        && !home.is_empty()
+        && let Some(rest) = path.strip_prefix(&home)
+    {
+        return format!("~{rest}");
+    }
+    path.to_owned()
+}
+
+fn short_skill_location(path: &str) -> String {
+    let short = short_path(path);
+    for suffix in ["/skills/a2/SKILL.md", "/SKILL.md"] {
+        if let Some(prefix) = short.strip_suffix(suffix) {
+            return prefix.to_owned();
+        }
+    }
+    short
+}
+
+fn format_install(value: &Value, p: &Palette) -> String {
+    let mut out = Vec::new();
+    let bin = short_path(value["installed"].as_str().unwrap_or("~/.local/bin"));
+    let service = value["service"].as_str().unwrap_or("angeld.service");
+    let state = if value["restarted"] == true {
+        "restarted"
+    } else {
+        "started"
+    };
+    out.push("Agent Angel installed.".to_owned());
+    p.section(&mut out, "Install", false);
+    p.row(&mut out, "OK", "Binaries", &format!("{bin}/a2, {bin}/angeld"));
+    p.row(&mut out, "OK", "Service", &format!("{service} ({state})"));
+    if let Some(skills) = value["skills"].as_array() {
+        let mut labels: Vec<String> = skills
+            .iter()
+            .filter_map(Value::as_str)
+            .map(short_skill_location)
+            .collect();
+        labels.sort();
+        labels.dedup();
+        p.section(&mut out, "Skills", false);
+        p.row(&mut out, "OK", "Synced", &labels.join(", "));
+    }
+    out.join("\n")
+}
+
+fn format_doctor(value: &Value, p: &Palette) -> String {
+    let mut out = Vec::new();
+    p.section(&mut out, "Service", true);
+    if value["angeld"] == true {
+        p.row(&mut out, "OK", "angeld", "running");
+    } else {
+        p.row(&mut out, "FAIL", "angeld", "socket missing");
+    }
+    if value["systemd"] == true {
+        let detail = if value["linger"] == true {
+            "user, linger enabled"
+        } else {
+            "user, linger disabled"
+        };
+        p.row(&mut out, "OK", "systemd", detail);
+    } else {
+        p.row(&mut out, "FAIL", "systemd", "user manager unavailable");
+    }
+    if value["hub"] == true {
+        p.row(&mut out, "OK", "Hub", "reachable");
+    } else {
+        p.row(&mut out, "FAIL", "Hub", "unreachable");
+    }
+
+    p.section(&mut out, "Sandbox", false);
+    if value["bwrap"] == true {
+        p.row(&mut out, "OK", "bwrap", "available");
+    } else {
+        p.row(&mut out, "FAIL", "bwrap", "missing");
+    }
+    if value["cgroups"] == true {
+        p.row(&mut out, "OK", "cgroups", "available");
+    } else {
+        p.row(&mut out, "FAIL", "cgroups", "unavailable");
+    }
+    if value["nvml"] == true {
+        p.row(&mut out, "OK", "GPU", "NVML available");
+    } else {
+        p.row(&mut out, "INFO", "GPU", "NVML unavailable");
+    }
+
+    p.section(&mut out, "Console", false);
+    let mut drivers = Vec::new();
+    if value["herdr"] == true {
+        drivers.push("herdr");
+    }
+    if value["tmux"] == true {
+        drivers.push("tmux");
+    }
+    if drivers.is_empty() {
+        p.row(&mut out, "INFO", "Drivers", "none found");
+    } else {
+        p.row(&mut out, "OK", "Drivers", &drivers.join(", "));
+    }
+    if let Some(console) = value["console"].as_object() {
+        let driver = console
+            .get("driver")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        if console.get("ready") == Some(&Value::Bool(true)) {
+            let mut parts = Vec::new();
+            if let Some(agent) = console.get("agent").and_then(Value::as_str) {
+                parts.push(agent);
+            }
+            if let Some(pane) = console.get("pane_id").and_then(Value::as_str) {
+                parts.push(pane);
+            }
+            if let Some(account) = console
+                .get("account_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                parts.push(account);
+            }
+            let detail = if parts.is_empty() {
+                driver.to_owned()
+            } else {
+                format!("{driver} ({})", parts.join(", "))
+            };
+            p.row(&mut out, "OK", "Pane", &detail);
+        } else if let Some(message) = console.get("message").and_then(Value::as_str) {
+            p.row(&mut out, "INFO", "Pane", &format!("{driver}: {message}"));
+        } else if let Some(error) = console.get("error").and_then(Value::as_str) {
+            p.row(&mut out, "WARN", "Pane", &format!("{driver}: {error}"));
+        } else {
+            p.row(&mut out, "WARN", "Pane", &format!("{driver}: account missing"));
+        }
+    }
+
+    if let Some(profiles) = value["sandbox"].as_object() {
+        for (name, result) in profiles {
+            p.section(&mut out, &format!("Sandbox ({name})"), false);
+            if let Some(tests) = result.as_array() {
+                for test in tests {
+                    let level = if test["passed"] == true { "OK" } else { "FAIL" };
+                    let label = test["test"].as_str().unwrap_or("-");
+                    let detail = test["detail"].as_str().unwrap_or("");
+                    p.row(&mut out, level, label, detail);
+                }
+            } else if let Some(message) = result.as_str() {
+                p.row(&mut out, "INFO", "Status", message);
+            }
+        }
+    }
+    out.join("\n")
+}
+
 pub fn human(value: &Value) {
     match value {
         Value::Array(rows) if rows.is_empty() => println!("No entries"),
+        Value::Object(_)
+            if value.get("installed").is_some()
+                && value.get("service").is_some()
+                && value.get("skill_command").is_some() =>
+        {
+            println!("{}", format_install(value, &Palette::detect()));
+        }
+        Value::Object(_)
+            if value.get("angeld").is_some()
+                && value.get("systemd").is_some()
+                && value.get("hub").is_some()
+                && value.get("console").is_some() =>
+        {
+            println!("{}", format_doctor(value, &Palette::detect()));
+        }
         Value::Array(rows) if rows[0].is_object() => {
             let first = &rows[0];
             if first.get("event_type").is_some() && first.get("attempts").is_some() {
@@ -228,5 +465,51 @@ mod tests {
         assert_eq!(cell(&run, "started_at"), "2024-01-01 00:00:00");
         assert_eq!(cell(&run, "duration"), "01:02:03");
         assert_eq!(run["started_at"], 1704067200);
+    }
+
+    #[test]
+    fn formats_install_and_doctor_like_sections() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let install = serde_json::json!({
+            "installed": format!("{home}/.local/bin"),
+            "service": "angeld.service",
+            "restarted": true,
+            "skill_command": "a2 --skill",
+            "skills": [
+                format!("{home}/.agents/skills/a2/SKILL.md"),
+                format!("{home}/.claude/skills/a2/SKILL.md"),
+                format!("{home}/.local/share/agent-angel/SKILL.md"),
+            ]
+        });
+        let text = format_install(&install, &Palette::new(false));
+        assert!(text.contains("Agent Angel installed."));
+        assert!(text.contains("Install\n  OK    Binaries   ~/.local/bin/a2, ~/.local/bin/angeld"));
+        assert!(text.contains("angeld.service (restarted)"));
+        assert!(text.contains("Skills\n  OK    Synced     ~/.agents, ~/.claude, ~/.local/share/agent-angel"));
+
+        let doctor = serde_json::json!({
+            "angeld": true,
+            "systemd": true,
+            "linger": true,
+            "hub": true,
+            "bwrap": true,
+            "cgroups": true,
+            "nvml": false,
+            "herdr": true,
+            "tmux": true,
+            "console": {
+                "driver": "herdr",
+                "agent": "ANTIGRAVITY",
+                "pane_id": "w1:p1",
+                "account_id": "user@example.com",
+                "ready": true
+            }
+        });
+        let text = format_doctor(&doctor, &Palette::new(false));
+        assert!(text.contains("Service\n  OK    angeld     running"));
+        assert!(text.contains("Sandbox\n  OK    bwrap      available"));
+        assert!(text.contains("INFO  GPU        NVML unavailable"));
+        assert!(text.contains("Console\n  OK    Drivers    herdr, tmux"));
+        assert!(text.contains("OK    Pane       herdr (ANTIGRAVITY, w1:p1, user@example.com)"));
     }
 }
