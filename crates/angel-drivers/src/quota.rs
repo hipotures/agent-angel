@@ -318,6 +318,231 @@ impl QuotaProvider for HttpJsonQuotaProvider {
         }
         Ok(decision)
     }
+
+    async fn list_statuses(
+        &self,
+        account: Option<&str>,
+        agent: Option<AgentType>,
+        include_disabled: bool,
+    ) -> Result<Vec<QuotaStatus>> {
+        if self.url.trim().is_empty() {
+            return Err(Error::Invalid("A2_QUOTA_URL is not configured on the Hub"));
+        }
+        let Some(base) = self.url.strip_suffix("/api/v1/profiles/{id}/limits") else {
+            let Some(account) = account.filter(|a| !a.trim().is_empty()) else {
+                return Err(Error::Invalid(
+                    "listing all profiles requires an Agent Accounts /api/v1/profiles/{id}/limits URL",
+                ));
+            };
+            let decision = self.check_for_agent(account, agent).await;
+            return Ok(vec![status_from_result(
+                account.to_owned(),
+                agent.map(|a| provider_name(a).to_owned()),
+                None,
+                None,
+                true,
+                decision,
+            )]);
+        };
+        let profiles = self.get_json(&format!("{base}/api/v1/profiles")).await?;
+        let items = profiles
+            .as_array()
+            .ok_or(Error::Invalid("invalid Agent Accounts profile list"))?;
+        let selected: Vec<&Value> = if let Some(account) = account.filter(|a| !a.trim().is_empty())
+        {
+            match resolve_profile(&profiles, account, agent) {
+                Ok(id) => items.iter().filter(|p| p["id"] == id).collect(),
+                Err(Error::Invalid("Agent Accounts profile disabled or being deleted")) => items
+                    .iter()
+                    .filter(|p| {
+                        p["deleting"] != true
+                            && (p["id"] == account
+                                || p["account"]["provider_id"] == account
+                                || p["account"]["email"]
+                                    .as_str()
+                                    .is_some_and(|e| e.eq_ignore_ascii_case(account))
+                                || p["display_name"]
+                                    .as_str()
+                                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(account)))
+                            && agent.is_none_or(|a| {
+                                p["provider"]
+                                    .as_str()
+                                    .is_none_or(|pr| pr == provider_name(a))
+                            })
+                    })
+                    .collect(),
+                Err(e) => return Err(e),
+            }
+        } else {
+            items
+                .iter()
+                .filter(|p| p["deleting"] != true)
+                .filter(|p| include_disabled || p["enabled"] != false)
+                .filter(|p| {
+                    agent.is_none_or(|a| {
+                        p["provider"]
+                            .as_str()
+                            .is_none_or(|pr| pr == provider_name(a))
+                    })
+                })
+                .collect()
+        };
+        let fetches = selected.into_iter().filter_map(|profile| {
+            let id = profile["id"].as_str()?.to_owned();
+            let provider = profile["provider"].as_str().map(str::to_owned);
+            let display_name = profile["display_name"]
+                .as_str()
+                .or_else(|| profile["name"].as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let email = profile["account"]["email"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let enabled = profile["enabled"] != false;
+            let url = self.url.replace(
+                "{id}",
+                &percent_encoding::utf8_percent_encode(&id, percent_encoding::NON_ALPHANUMERIC)
+                    .to_string(),
+            );
+            Some(async move {
+                if !enabled {
+                    return QuotaStatus {
+                        id,
+                        provider,
+                        display_name,
+                        email,
+                        enabled: false,
+                        status: "disabled".into(),
+                        allowed: false,
+                        remaining_5h_pct: None,
+                        remaining_weekly_pct: None,
+                        required_pct: MIN_REMAINING_QUOTA_PCT,
+                        retry_after_secs: None,
+                        error: None,
+                    };
+                }
+                match self.get_json(&url).await {
+                    Ok(snapshot) => {
+                        let decision = Self::decision(&snapshot);
+                        let (status, error) = if snapshot["stale"] == true {
+                            ("stale".into(), Some("stale quota snapshot".into()))
+                        } else if !snapshot["error"].is_null() {
+                            (
+                                "error".into(),
+                                snapshot["error"]
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .or_else(|| Some("quota provider reported an error".into())),
+                            )
+                        } else if decision.remaining_5h_pct.is_none()
+                            || decision.remaining_weekly_pct.is_none()
+                        {
+                            (
+                                "missing".into(),
+                                Some("missing 5h or weekly remaining percentage".into()),
+                            )
+                        } else if decision.remaining_5h_pct == Some(0.0)
+                            || decision.remaining_weekly_pct == Some(0.0)
+                        {
+                            ("exhausted".into(), None)
+                        } else if decision.allowed {
+                            ("ok".into(), None)
+                        } else {
+                            ("low".into(), None)
+                        };
+                        QuotaStatus {
+                            id,
+                            provider,
+                            display_name,
+                            email,
+                            enabled: true,
+                            status,
+                            allowed: decision.allowed,
+                            remaining_5h_pct: decision.remaining_5h_pct,
+                            remaining_weekly_pct: decision.remaining_weekly_pct,
+                            required_pct: MIN_REMAINING_QUOTA_PCT,
+                            retry_after_secs: decision.retry_after_secs,
+                            error,
+                        }
+                    }
+                    Err(e) => QuotaStatus {
+                        id,
+                        provider,
+                        display_name,
+                        email,
+                        enabled: true,
+                        status: "error".into(),
+                        allowed: false,
+                        remaining_5h_pct: None,
+                        remaining_weekly_pct: None,
+                        required_pct: MIN_REMAINING_QUOTA_PCT,
+                        retry_after_secs: None,
+                        error: Some(e.to_string()),
+                    },
+                }
+            })
+        });
+        let mut out = futures_util::future::join_all(fetches).await;
+        out.sort_by(|a, b| {
+            a.provider
+                .cmp(&b.provider)
+                .then_with(|| a.display_name.cmp(&b.display_name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(out)
+    }
+}
+
+fn status_from_result(
+    id: String,
+    provider: Option<String>,
+    display_name: Option<String>,
+    email: Option<String>,
+    enabled: bool,
+    result: Result<QuotaDecision>,
+) -> QuotaStatus {
+    match result {
+        Ok(decision) => {
+            let status = if decision.remaining_5h_pct == Some(0.0)
+                || decision.remaining_weekly_pct == Some(0.0)
+            {
+                "exhausted"
+            } else if decision.allowed {
+                "ok"
+            } else {
+                "low"
+            };
+            QuotaStatus {
+                id,
+                provider,
+                display_name,
+                email,
+                enabled,
+                status: status.into(),
+                allowed: decision.allowed,
+                remaining_5h_pct: decision.remaining_5h_pct,
+                remaining_weekly_pct: decision.remaining_weekly_pct,
+                required_pct: MIN_REMAINING_QUOTA_PCT,
+                retry_after_secs: decision.retry_after_secs,
+                error: None,
+            }
+        }
+        Err(e) => QuotaStatus {
+            id,
+            provider,
+            display_name,
+            email,
+            enabled,
+            status: "error".into(),
+            allowed: false,
+            remaining_5h_pct: None,
+            remaining_weekly_pct: None,
+            required_pct: MIN_REMAINING_QUOTA_PCT,
+            retry_after_secs: None,
+            error: Some(e.to_string()),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -565,5 +790,71 @@ mod tests {
         ]);
         assert!(!HttpJsonQuotaProvider::decision(&json!({"stale": true, "error": null, "snapshot": {"limits": base}})).allowed);
         assert!(!HttpJsonQuotaProvider::decision(&json!({"stale": false, "error": "boom", "snapshot": {"limits": base}})).allowed);
+    }
+
+    #[tokio::test]
+    async fn list_statuses_filters_enabled_and_self() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("");
+                let body = match path {
+                    "/api/v1/profiles" => json!([
+                        {"id":"p-agy","provider":"antigravity","display_name":"Main","enabled":true,"account":{"email":"main@example.com"}},
+                        {"id":"p-off","provider":"codex","display_name":"Off","enabled":false,"account":{"email":"off@example.com"}},
+                        {"id":"p-del","provider":"claude","display_name":"Del","enabled":true,"deleting":true,"account":{"email":"del@example.com"}}
+                    ]),
+                    "/api/v1/profiles/p-agy/limits" | "/api/v1/profiles/p%2Dagy/limits" => json!({
+                        "stale": false,
+                        "error": null,
+                        "snapshot": {
+                            "limits": [
+                                {"model": "Gemini Models", "window_minutes": 300, "used_percent": 20.0},
+                                {"model": "Gemini Models", "window_minutes": 10080, "used_percent": 35.0}
+                            ]
+                        }
+                    }),
+                    _ => json!({"error": "not found"}),
+                }
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let provider =
+            HttpJsonQuotaProvider::new(format!("http://{addr}/api/v1/profiles/{{id}}/limits"));
+        let enabled = provider.list_statuses(None, None, false).await.unwrap();
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(enabled[0].id, "p-agy");
+        assert_eq!(enabled[0].status, "ok");
+        assert_eq!(enabled[0].remaining_5h_pct, Some(80.0));
+        assert_eq!(enabled[0].remaining_weekly_pct, Some(65.0));
+
+        let all = provider.list_statuses(None, None, true).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|s| s.id == "p-off" && s.status == "disabled"));
+
+        let self_only = provider
+            .list_statuses(Some("main@example.com"), Some(AgentType::Antigravity), false)
+            .await
+            .unwrap();
+        assert_eq!(self_only.len(), 1);
+        assert_eq!(self_only[0].id, "p-agy");
+        server.abort();
     }
 }

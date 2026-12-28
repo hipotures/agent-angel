@@ -420,9 +420,91 @@ fn format_doctor(value: &Value, p: &Palette) -> String {
     out.join("\n")
 }
 
+fn format_quotas(rows: &[Value], p: &Palette) -> String {
+    if rows.is_empty() {
+        return "No quota profiles found.".to_owned();
+    }
+    let mut out = Vec::new();
+    p.section(&mut out, "Quotas", true);
+    let fmt_pct = |v: &Value| {
+        v.as_f64()
+            .filter(|n| n.is_finite())
+            .map_or_else(|| "-".to_owned(), |n| format!("{n:.1}%"))
+    };
+    let name_w = rows
+        .iter()
+        .map(|r| {
+            r["display_name"]
+                .as_str()
+                .or_else(|| r["id"].as_str())
+                .unwrap_or("-")
+                .chars()
+                .count()
+        })
+        .max()
+        .unwrap_or(1)
+        .max(4);
+    let prov_w = rows
+        .iter()
+        .map(|r| r["provider"].as_str().unwrap_or("-").chars().count())
+        .max()
+        .unwrap_or(1)
+        .max(5);
+    let email_w = rows
+        .iter()
+        .map(|r| r["email"].as_str().unwrap_or("-").chars().count())
+        .max()
+        .unwrap_or(1)
+        .max(5);
+    for r in rows {
+        let status = r["status"].as_str().unwrap_or("unknown");
+        let (level, color) = match status {
+            "ok" => ("OK", p.green),
+            "low" => ("LOW", p.yellow),
+            "exhausted" => ("ZERO", p.red),
+            "stale" => ("STALE", p.yellow),
+            "disabled" => ("OFF", p.dim),
+            "missing" => ("MISS", p.yellow),
+            _ => ("ERR", p.red),
+        };
+        let provider = r["provider"].as_str().unwrap_or("-");
+        let name = r["display_name"]
+            .as_str()
+            .or_else(|| r["id"].as_str())
+            .unwrap_or("-");
+        let email = r["email"].as_str().unwrap_or("-");
+        let detail = if let Some(err) = r["error"].as_str().filter(|s| !s.is_empty()) {
+            err.to_owned()
+        } else if status == "disabled" {
+            "disabled".to_owned()
+        } else {
+            let mut s = format!(
+                "5h: {:>6}  week: {:>6}",
+                fmt_pct(&r["remaining_5h_pct"]),
+                fmt_pct(&r["remaining_weekly_pct"])
+            );
+            if let Some(secs) = r["retry_after_secs"].as_u64() {
+                s.push_str(&format!("  (retry {secs}s)"));
+            }
+            s
+        };
+        out.push(format!(
+            "  {color}{level:<5}{}  {provider:<prov_w$}  {name:<name_w$}  {}{email:<email_w$}{}  {detail}",
+            p.reset, p.dim, p.reset
+        ));
+    }
+    out.join("\n")
+}
+
 pub fn human(value: &Value) {
     match value {
         Value::Array(rows) if rows.is_empty() => println!("No entries"),
+        Value::Array(rows)
+            if rows[0].get("remaining_5h_pct").is_some()
+                && rows[0].get("required_pct").is_some() =>
+        {
+            println!("{}", format_quotas(rows, &Palette::detect()));
+        }
         Value::Object(_)
             if value.get("installed").is_some()
                 && value.get("service").is_some()
@@ -588,5 +670,45 @@ mod tests {
             declared, actual,
             "skills/a2/SKILL.md body hash changed; update version to include ({actual})"
         );
+    }
+
+    #[test]
+    fn formats_quotas_table() {
+        let rows = vec![
+            serde_json::json!({
+                "id": "p1",
+                "provider": "antigravity",
+                "display_name": "Main",
+                "email": "user@example.com",
+                "enabled": true,
+                "status": "ok",
+                "allowed": true,
+                "remaining_5h_pct": 82.5,
+                "remaining_weekly_pct": 64.0,
+                "required_pct": 5.0,
+                "retry_after_secs": null,
+                "error": null,
+            }),
+            serde_json::json!({
+                "id": "p2",
+                "provider": "codex",
+                "display_name": "Work",
+                "email": "work@example.com",
+                "enabled": true,
+                "status": "low",
+                "allowed": false,
+                "remaining_5h_pct": 1.2,
+                "remaining_weekly_pct": 40.0,
+                "required_pct": 5.0,
+                "retry_after_secs": 60,
+                "error": null,
+            }),
+        ];
+        let text = format_quotas(&rows, &Palette::new(false));
+        assert!(text.contains("Quotas\n"));
+        assert!(text.contains("OK     antigravity  Main"));
+        assert!(text.contains("5h:  82.5%  week:  64.0%"));
+        assert!(text.contains("LOW    codex        Work"));
+        assert!(text.contains("(retry 60s)"));
     }
 }

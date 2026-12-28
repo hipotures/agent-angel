@@ -15,4 +15,5 @@ reqwest.workspace=true
 tokio.workspace=true
 nix.workspace=true
 angel-core.workspace = true
+futures-util.workspace = true
 percent-encoding="2"

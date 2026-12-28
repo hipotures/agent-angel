@@ -1,6 +1,6 @@
 ---
 name: a2
-version: "2026-12-28.1 (2bde54ee)"
+version: "2026-12-28.2 (f4a9515d)"
 description: Check prior runs and test tags, submit long-running local scientific workloads to angeld, respond to wakeups and recover from resource alerts.
 ---
 
@@ -62,6 +62,16 @@ If `a2 doctor --verify-sandbox --json` fails, report the exact failing field or 
 - If `console.ready` is `false` with `"Run a2 doctor from an agent pane to check its identity and account"` while `herdr` is `true`, `HERDR_PANE_ID` (or `TMUX_PANE`) is missing from the calling environment. `herdr: true` only checks `herdr pane list`.
 - Check only whether `HERDR_PANE_ID`, `TMUX_PANE`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `HOME` and `PATH` are set (do not dump full environments or secrets), and tell the user which variables the launcher must preserve (plus `A2_AGENT`, `A2_ACCOUNT` or profile variables if account detection fails).
 - Never guess `HERDR_PANE_ID` from `herdr pane list`, bypass sandbox verification, or drop wake silently. Only use `--no-wake` if the user authorizes it and the sandbox passes.
+
+## Check agent quota limits
+
+Check remaining 5-hour and weekly quotas before planning long studies or when a wake is waiting on quota:
+
+- `a2 quotas` (or `a2 --json quotas`) shows all enabled profiles across agents.
+- `a2 quotas --self` checks only the calling pane's agent and account (use `--account ID` to override).
+- `a2 quotas --include-disabled` also includes disabled profiles.
+
+If your own quota is low or exhausted, mention it before launching wake-enabled work, consider queuing independent steps with `--no-wake` for intermediate steps, or switch to an eligible profile with `a2 wake set-account`.
 
 ## Recover queued wakes
 

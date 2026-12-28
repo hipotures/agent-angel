@@ -83,6 +83,21 @@ pub struct QuotaDecision {
     pub remaining_weekly_pct: Option<f64>,
     pub retry_after_secs: Option<u64>,
 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaStatus {
+    pub id: String,
+    pub provider: Option<String>,
+    pub display_name: Option<String>,
+    pub email: Option<String>,
+    pub enabled: bool,
+    pub status: String,
+    pub allowed: bool,
+    pub remaining_5h_pct: Option<f64>,
+    pub remaining_weekly_pct: Option<f64>,
+    pub required_pct: f64,
+    pub retry_after_secs: Option<u64>,
+    pub error: Option<String>,
+}
 #[async_trait]
 pub trait QuotaProvider: Send + Sync {
     async fn check(&self, account_id: &str) -> Result<QuotaDecision>;
@@ -92,6 +107,16 @@ pub trait QuotaProvider: Send + Sync {
         _agent: Option<AgentType>,
     ) -> Result<QuotaDecision> {
         self.check(account_id).await
+    }
+    async fn list_statuses(
+        &self,
+        _account: Option<&str>,
+        _agent: Option<AgentType>,
+        _include_disabled: bool,
+    ) -> Result<Vec<QuotaStatus>> {
+        Err(Error::Invalid(
+            "quota listing not supported by this provider",
+        ))
     }
     fn account_name_for_agent(
         &self,

@@ -99,6 +99,7 @@ async fn main() -> Result<()> {
         .route("/api/v1/{collection}", get(list))
         .route("/api/v1/page/{collection}", get(pagination::page))
         .route("/api/v1/dashboard-summary", get(pagination::summary))
+        .route("/api/v1/quotas", get(quotas))
         .route("/api/v1/{collection}/{id}/{action}", post(control))
         .route(
             "/api/v1/{collection}/{id}/tags/{tag}",
@@ -122,6 +123,37 @@ async fn main() -> Result<()> {
     })
     .await?;
     Ok(())
+}
+#[derive(serde::Deserialize)]
+struct QuotaQuery {
+    account: Option<String>,
+    agent: Option<String>,
+    include_disabled: Option<bool>,
+}
+async fn quotas(State(h): State<Hub>, Query(query): Query<QuotaQuery>) -> Api {
+    let agent = query
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| match raw.to_ascii_lowercase().as_str() {
+            "codex" => Ok(AgentType::Codex),
+            "claude" | "claudecode" | "claude_code" => Ok(AgentType::ClaudeCode),
+            "gemini" => Ok(AgentType::Gemini),
+            "agy" | "antigravity" => Ok(AgentType::Antigravity),
+            _ => Err(anyhow::anyhow!("unknown agent type: {raw}")),
+        })
+        .transpose()?;
+    let account = query
+        .account
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let statuses = h
+        .quota
+        .list_statuses(account, agent, query.include_disabled.unwrap_or(false))
+        .await?;
+    Ok(Json(json!(statuses)))
 }
 async fn enroll(
     State(h): State<Hub>,

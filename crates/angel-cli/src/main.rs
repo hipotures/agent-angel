@@ -152,6 +152,18 @@ enum Cmd {
         action: TagCommand,
     },
     Wakes,
+    /// Show current agent quota limits reported by the Hub's quota provider.
+    Quotas {
+        /// Show only the calling pane's agent and account.
+        #[arg(long = "self")]
+        only_self: bool,
+        /// Include disabled profiles (by default only enabled profiles are shown).
+        #[arg(long)]
+        include_disabled: bool,
+        /// Override the account or profile ID used with --self.
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Manage an outstanding wake by run name, run ID or wake ID.
     Wake {
         #[command(subcommand)]
@@ -421,6 +433,45 @@ async fn execute(cli: Cli) -> Result<Value> {
             }
         }
         Wakes => get("wakes"),
+        Quotas {
+            only_self,
+            include_disabled,
+            account,
+        } => {
+            let mut req = get("quotas");
+            if include_disabled {
+                req = req.query(&[("include_disabled", "true")]);
+            }
+            if only_self {
+                let target = Terminal::new(setup::current_driver(&c))?
+                    .detect_current()
+                    .await
+                    .map_err(|error| {
+                        if setup::is_unidentified_pane_error(&error.to_string()) {
+                            anyhow::anyhow!(
+                                "no agent detected in this pane; run `a2 quotas` without --self to view all enabled accounts, or set A2_AGENT"
+                            )
+                        } else {
+                            error.into()
+                        }
+                    })?;
+                let acct = account.unwrap_or(target.account_id);
+                ensure!(
+                    !acct.trim().is_empty(),
+                    "cannot detect account for this pane; pass --account or set A2_ACCOUNT"
+                );
+                let agent_name = match target.agent {
+                    AgentType::Codex => "codex",
+                    AgentType::ClaudeCode => "claude",
+                    AgentType::Gemini => "gemini",
+                    AgentType::Antigravity => "antigravity",
+                };
+                req = req.query(&[("account", acct), ("agent", agent_name.to_owned())]);
+            } else if let Some(acct) = account {
+                req = req.query(&[("account", acct)]);
+            }
+            req
+        }
         Wake { action } => match action {
             WakeCommand::Dismiss { run_or_wake_id } => {
                 post(&format!("wakes/{}/dismiss", segment(&run_or_wake_id)))
