@@ -89,6 +89,62 @@ enum Cmd {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
+    /// Watch a host command (with network access, outside bwrap) or HTTP URL and wake the calling pane when it finishes.
+    Watch {
+        /// Optional research session slug. Omit to isolate each watch in its own session.
+        #[arg(long)]
+        session: Option<String>,
+        /// Descriptive watch name (defaults to the URL or command basename).
+        #[arg(long)]
+        name: Option<String>,
+        /// Alias for --tag test (hidden by default in the dashboard).
+        #[arg(long = "test")]
+        is_test: bool,
+        /// Assign a tag (repeatable).
+        #[arg(long = "tag", value_parser = normalize_tag)]
+        tags: Vec<String>,
+        /// Optional memo file. Auto-generated in the watch directory if omitted.
+        #[arg(long)]
+        memo: Option<PathBuf>,
+        /// Optional working directory. Defaults to a dedicated directory under ~/.local/state/agent-angel/watches/.
+        #[arg(long)]
+        session_dir: Option<PathBuf>,
+        /// Poll this HTTP/HTTPS URL until it returns a matching status (default 2xx).
+        #[arg(long, conflicts_with = "command")]
+        url: Option<String>,
+        /// Exact HTTP status code required for --url (defaults to any 2xx response).
+        #[arg(long, requires = "url")]
+        expect_status: Option<u16>,
+        /// Polling interval in seconds for --url.
+        #[arg(long, default_value_t = 10)]
+        interval: u64,
+        /// Optional timeout in seconds for --url or the watched command.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Clear the calling pane's chat (/clear, or /new for Codex) after the turn ends.
+        #[arg(long)]
+        reset_session: bool,
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long, conflicts_with = "reset_session")]
+        no_wake: bool,
+        /// Force wake binding even when the agent or multiplexer cannot be auto-detected.
+        #[arg(long, conflicts_with = "no_wake")]
+        force_wake: bool,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    #[command(hide = true)]
+    WatchProbe {
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value_t = 10)]
+        interval: u64,
+        #[arg(long, default_value_t = 1800)]
+        timeout: u64,
+        #[arg(long)]
+        expect_status: Option<u16>,
+    },
     Ack {
         id: String,
     },
@@ -243,11 +299,98 @@ fn segment(value: &str) -> String {
         .collect::<String>()
         .replace('+', "%20")
 }
+async fn resolve_console(
+    c: &Config,
+    no_wake: bool,
+    force_wake: bool,
+    account: Option<String>,
+) -> Result<Option<ConsoleRef>> {
+    if no_wake {
+        return Ok(None);
+    }
+    let mut target = match Terminal::new(setup::current_driver(c))?
+        .detect_current()
+        .await
+    {
+        Ok(target) => target,
+        Err(error) if setup::is_unidentified_pane_error(&error.to_string()) => {
+            if force_wake {
+                bail!(
+                    "--force-wake could not auto-detect the agent in this pane; set A2_AGENT=claude|codex|gemini|agy (and A2_DRIVER=herdr|tmux or --account=<id> if needed)"
+                );
+            }
+            bail!(
+                "no agent detected in this pane (looks like a plain shell console); wakes do not work in a shell. Re-run with --no-wake, or pass --force-wake with A2_AGENT=claude|codex|gemini|agy (and --account=<id> if needed)"
+            );
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(a) = account {
+        target.account_id = a;
+    }
+    ensure!(
+        !target.account_id.trim().is_empty(),
+        "cannot detect account for wakeup; set --account or A2_ACCOUNT (or pass --no-wake from a shell)"
+    );
+    Ok(Some(target))
+}
+async fn watch_probe(
+    url: String,
+    interval_secs: u64,
+    timeout_secs: u64,
+    expect_status: Option<u16>,
+) -> Result<Value> {
+    let parsed = reqwest::Url::parse(&url).context("invalid --url")?;
+    ensure!(
+        matches!(parsed.scheme(), "http" | "https"),
+        "--url must use http or https"
+    );
+    let interval = std::time::Duration::from_secs(interval_secs.max(1));
+    let timeout = std::time::Duration::from_secs(timeout_secs.max(1));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?;
+    let stop_file = PathBuf::from(".a2/stop");
+    let started = std::time::Instant::now();
+    loop {
+        if stop_file.exists() {
+            eprintln!("watch stopped via .a2/stop");
+            std::process::exit(75);
+        }
+        let last_detail = match client.get(parsed.clone()).send().await {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                let ok = expect_status.map_or_else(|| resp.status().is_success(), |want| code == want);
+                if ok {
+                    let elapsed = started.elapsed().as_secs();
+                    eprintln!("watch ok: HTTP {code} after {elapsed}s");
+                    return Ok(json!({"url":url,"status":code,"elapsed_secs":elapsed}));
+                }
+                format!("HTTP {code}")
+            }
+            Err(err) => err.without_url().to_string(),
+        };
+        if started.elapsed() >= timeout {
+            bail!("watch timed out after {}s (last: {last_detail})", started.elapsed().as_secs());
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        tokio::time::sleep(interval.min(remaining)).await;
+    }
+}
 async fn execute(cli: Cli) -> Result<Value> {
     use Cmd::*;
     if matches!(cli.cmd, Daemon) {
         daemon().await?;
         return Ok(Value::Null);
+    }
+    if let WatchProbe {
+        url,
+        interval,
+        timeout,
+        expect_status,
+    } = cli.cmd
+    {
+        return watch_probe(url, interval, timeout, expect_status).await;
     }
     if let Install { hub_url, driver } = cli.cmd {
         confirm(cli.yes)?;
@@ -261,13 +404,136 @@ async fn execute(cli: Cli) -> Result<Value> {
     let get = |s: &str| client.get(format!("{base}/{s}"));
     let post = |s: &str| client.post(format!("{base}/{s}")).json(&json!({}));
     let req = match cli.cmd {
-        Daemon | Install { .. } | Skill => unreachable!(),
+        Daemon | Install { .. } | Skill | WatchProbe { .. } => unreachable!(),
         Doctor { verify_sandbox } => return setup::doctor(&c, verify_sandbox).await,
         Sessions { action } => match action {
             SessionAction::List => get("sessions"),
             SessionAction::Show { name } => get(&format!("sessions/{}", segment(&name))),
             SessionAction::Close { name } => post(&format!("sessions/{}/close", segment(&name))),
         },
+        Watch {
+            session,
+            name,
+            is_test,
+            mut tags,
+            memo,
+            session_dir,
+            url,
+            expect_status,
+            interval,
+            timeout,
+            reset_session,
+            account,
+            no_wake,
+            force_wake,
+            command,
+        } => {
+            ensure!(
+                url.is_some() || !command.is_empty(),
+                "pass --url <URL> or a command after --"
+            );
+            let run_id = RunId::random();
+            let console = resolve_console(&c, no_wake, force_wake, account).await?;
+            let node = angel_node::node_id(&state())?;
+            let (watch_argv, summary_label) = if let Some(target_url) = url {
+                let parsed = reqwest::Url::parse(&target_url).context("invalid --url")?;
+                ensure!(
+                    matches!(parsed.scheme(), "http" | "https"),
+                    "--url must use http or https"
+                );
+                let exe = std::env::current_exe()
+                    .unwrap_or_else(|_| PathBuf::from("a2"))
+                    .to_string_lossy()
+                    .into_owned();
+                let mut argv = vec![
+                    exe,
+                    "watch-probe".into(),
+                    "--url".into(),
+                    target_url.clone(),
+                    "--interval".into(),
+                    interval.max(1).to_string(),
+                    "--timeout".into(),
+                    timeout.unwrap_or(1800).max(1).to_string(),
+                ];
+                if let Some(code) = expect_status {
+                    argv.push("--expect-status".into());
+                    argv.push(code.to_string());
+                }
+                let host = parsed.host_str().unwrap_or("url");
+                let summary = format!("Watch HTTP endpoint {host}{}", parsed.path());
+                (argv, summary)
+            } else {
+                let mut argv = Vec::new();
+                if let Some(secs) = timeout {
+                    argv.push("timeout".into());
+                    argv.push(secs.max(1).to_string());
+                }
+                argv.extend(command.iter().cloned());
+                let joined = command.join(" ");
+                let clipped: String = joined.chars().take(180).collect();
+                (argv, format!("Watch command: {clipped}"))
+            };
+            let dir = match session_dir {
+                Some(d) => d.canonicalize()?,
+                None => {
+                    let d = state().join("watches").join(run_id.to_string());
+                    fs::create_dir_all(&d)?;
+                    d.canonicalize()?
+                }
+            };
+            let memo_path = match memo {
+                Some(m) => m,
+                None => {
+                    let path = dir.join("memo.md");
+                    if !path.exists() {
+                        let line: String = summary_label.chars().take(240).collect();
+                        fs::write(&path, format!("{line}\n"))?;
+                    }
+                    PathBuf::from("memo.md")
+                }
+            };
+            let named_session = session.is_some();
+            if is_test {
+                tags.push("test".into());
+            }
+            if !tags.iter().any(|t| t == "watch") {
+                tags.push("watch".into());
+            }
+            tags.sort();
+            tags.dedup();
+            let short_id = &run_id.to_string()[..8];
+            let spec = RunSpec {
+                queue: None,
+                named_session,
+                run_name: name.or_else(|| Some(format!("watch-{short_id}"))),
+                memo_title: String::new(),
+                memo_sha256: String::new(),
+                is_test: tags.iter().any(|tag| tag == "test"),
+                tags,
+                id: run_id,
+                session: Session {
+                    id: if named_session {
+                        SessionId(uuid::Uuid::nil())
+                    } else {
+                        SessionId::random()
+                    },
+                    name: session.unwrap_or_else(|| format!("watch-{short_id}")),
+                    compute_node_id: node,
+                    session_dir: dir,
+                },
+                agent_node_id: node,
+                command: watch_argv,
+                resume_cmd: None,
+                profile: angel_node::runtime::WATCH_PROFILE.into(),
+                memo_path,
+                console,
+                reset_session,
+                no_wake,
+                continued_from: None,
+            };
+            spec.validate()?;
+            return local(json!({"submission": spec})).await;
+        }
         Ack { id } => {
             let key = if uuid::Uuid::try_parse(&id).is_ok() {
                 id
@@ -301,35 +567,7 @@ async fn execute(cli: Cli) -> Result<Value> {
         } => {
             let path = session_dir.canonicalize()?;
             let node = angel_node::node_id(&state())?;
-            let console = if no_wake {
-                None
-            } else {
-                let mut target = match Terminal::new(setup::current_driver(&c))?
-                    .detect_current()
-                    .await
-                {
-                    Ok(target) => target,
-                    Err(error) if setup::is_unidentified_pane_error(&error.to_string()) => {
-                        if force_wake {
-                            bail!(
-                                "--force-wake could not auto-detect the agent in this pane; set A2_AGENT=claude|codex|gemini|agy (and A2_DRIVER=herdr|tmux or --account=<id> if needed)"
-                            );
-                        }
-                        bail!(
-                            "no agent detected in this pane (looks like a plain shell console); wakes do not work in a shell. Re-run with --no-wake, or pass --force-wake with A2_AGENT=claude|codex|gemini|agy (and --account=<id> if needed)"
-                        );
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                if let Some(a) = account {
-                    target.account_id = a
-                }
-                ensure!(
-                    !target.account_id.trim().is_empty(),
-                    "cannot detect account for wakeup; set --account or A2_ACCOUNT (or pass --no-wake from a shell)"
-                );
-                Some(target)
-            };
+            let console = resolve_console(&c, no_wake, force_wake, account).await?;
             let named_session = session.is_some();
             if is_test {
                 tags.push("test".into());

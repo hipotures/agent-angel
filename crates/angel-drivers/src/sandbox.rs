@@ -120,6 +120,61 @@ pub fn visualis_spool(home: &Path) -> Result<Option<PathBuf>> {
 }
 
 impl SystemdBwrapDriver {
+    fn wrap_host_watch_scope(&self, cmd: CommandSpec, p: &SandboxPolicy) -> Result<CommandSpec> {
+        p.validate()?;
+        let home = std::env::home_dir().ok_or(Error::Invalid("home directory unavailable"))?;
+        let dir = cmd.cwd.canonicalize().map_err(err)?;
+        if !dir.is_dir() {
+            return Err(Error::Invalid("session directory"));
+        }
+        let mut argv = vec![
+            "systemd-run".into(),
+            "--user".into(),
+            "--scope".into(),
+            "--quiet".into(),
+            format!("--unit=a2-run-{}.scope", cmd.run_id),
+            format!("--property=MemoryMax={}", p.memory_max_bytes),
+            format!("--property=CPUQuota={}%", p.cpu_quota_pct),
+            format!("--property=TasksMax={}", p.tasks_max),
+            format!("--working-directory={}", dir.display()),
+        ];
+        if supports_literal_scope_arguments() {
+            argv.push("--expand-environment=no".into());
+        }
+        argv.push("--".into());
+        argv.push("env".into());
+        let local_bin = format!("{}/.local/bin", home.display());
+        let path_env = match std::env::var("PATH") {
+            Ok(existing) if !existing.trim().is_empty() => {
+                if existing.split(':').any(|e| e == local_bin) {
+                    existing
+                } else {
+                    format!("{local_bin}:{existing}")
+                }
+            }
+            _ => format!("{local_bin}:/usr/local/bin:/usr/bin:/bin"),
+        };
+        argv.push(format!("PATH={path_env}"));
+        for (k, v) in &cmd.env {
+            argv.push(format!("{k}={v}"));
+        }
+        argv.push("--".into());
+        argv.extend(cmd.argv.clone());
+        let mut env: Environment = systemd_user_env()
+            .into_iter()
+            .map(|(k, v)| (k.into(), v))
+            .collect();
+        for (k, v) in cmd.env {
+            env.insert(k, v);
+        }
+        Ok(CommandSpec {
+            run_id: cmd.run_id,
+            argv,
+            env,
+            cwd: dir,
+        })
+    }
+
     fn wrap_for_home(
         &self,
         cmd: CommandSpec,
@@ -353,6 +408,10 @@ impl SandboxDriver for SystemdBwrapDriver {
     }
 }
 
+pub fn wrap_host_watch(cmd: CommandSpec, p: &SandboxPolicy) -> Result<CommandSpec> {
+    SystemdBwrapDriver.wrap_host_watch_scope(cmd, p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +481,43 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.root).unwrap();
         }
+    }
+
+    #[test]
+    fn host_watch_uses_systemd_scope_without_bwrap() {
+        let f = Fixture::new();
+        let run_id = RunId::random();
+        let cmd = wrap_host_watch(
+            CommandSpec {
+                run_id,
+                argv: vec!["gh".into(), "run".into(), "watch".into()],
+                env: Environment::from([("A2_RUN_ID".into(), run_id.to_string())]),
+                cwd: f.session.clone(),
+            },
+            &SandboxPolicy {
+                gpu: false,
+                network: true,
+                memory_max_bytes: 512 * 1024 * 1024,
+                cpu_quota_pct: 100,
+                tasks_max: 64,
+                rlimit_as: None,
+                rlimit_fsize: 64 * 1024 * 1024,
+                rlimit_nofile: 1024,
+                seccomp: "watch".into(),
+                timeout_secs: None,
+                progress: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(cmd.argv[0], "systemd-run");
+        assert!(cmd.argv.iter().any(|a| a == "--scope"));
+        assert!(
+            cmd.argv
+                .iter()
+                .any(|a| a == &format!("--unit=a2-run-{run_id}.scope"))
+        );
+        assert!(!cmd.argv.iter().any(|a| a == "bwrap" || a == "--unshare-net"));
+        assert!(cmd.argv.windows(3).any(|w| w == ["gh", "run", "watch"]));
     }
 
     #[test]

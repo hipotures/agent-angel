@@ -21,6 +21,28 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 mod memo;
 mod telemetry;
 pub const DEFAULT: &str = include_str!("node.toml");
+pub const WATCH_PROFILE: &str = "watch";
+pub fn watch_policy() -> SandboxPolicy {
+    SandboxPolicy {
+        gpu: false,
+        network: true,
+        memory_max_bytes: 512 * 1024 * 1024,
+        cpu_quota_pct: 100,
+        tasks_max: 64,
+        rlimit_as: None,
+        rlimit_fsize: 64 * 1024 * 1024,
+        rlimit_nofile: 1024,
+        seccomp: "watch".into(),
+        timeout_secs: None,
+        progress: None,
+    }
+}
+fn profile_policy(c: &Config, name: &str) -> Result<SandboxPolicy> {
+    if name == WATCH_PROFILE {
+        return Ok(c.profiles.get(name).cloned().unwrap_or_else(watch_policy));
+    }
+    c.profiles.get(name).cloned().context("unknown profile")
+}
 #[derive(Deserialize)]
 pub struct Config {
     pub hub_url: String,
@@ -190,12 +212,7 @@ impl Node {
             "invalid memo"
         );
         (s.memo_title, s.memo_sha256) = memo_metadata(&s.memo_path)?;
-        let policy = self
-            .c
-            .profiles
-            .get(&s.profile)
-            .context("unknown profile")?
-            .clone();
+        let policy = profile_policy(&self.c, &s.profile)?;
         ensure!(
             !self.active.lock().unwrap().contains_key(&path)
                 && !pending.values().any(|r| r.path() == path),
@@ -338,6 +355,9 @@ impl Node {
     fn prepare(s: &RunSpec, policy: &SandboxPolicy) -> Result<CommandSpec> {
         let path = &s.session.session_dir;
         let mut base = super::command(s)?;
+        if s.profile == WATCH_PROFILE {
+            return Ok(wrap_host_watch(base, policy)?);
+        }
         if let Some(ProgressChannel::File { relative_path }) = &policy.progress {
             base.env.insert(
                 "A2_HEARTBEAT".into(),
@@ -395,11 +415,7 @@ impl Node {
                 };
                 let mut rec = pending.remove(&order).unwrap();
                 let prepared = (|| -> Result<_> {
-                    let policy = self
-                        .c
-                        .profiles
-                        .get(&rec.spec.profile)
-                        .context("missing profile")?;
+                    let policy = profile_policy(&self.c, &rec.spec.profile)?;
                     let path = rec.path();
                     ensure!(
                         path.canonicalize()? == path
@@ -411,7 +427,7 @@ impl Node {
                     for marker in ["stop", "stopped", "pause", "paused"] {
                         ensure!(!control.join(marker).exists(), "pending marker {marker}");
                     }
-                    Ok((policy.clone(), Self::prepare(&rec.spec, policy)?))
+                    Ok((policy.clone(), Self::prepare(&rec.spec, &policy)?))
                 })();
                 match prepared {
                     Ok((policy, cmd)) => {
@@ -722,8 +738,11 @@ async fn monitor(
                 paused,
                 cgroup: &cg,
             };
-            let mut probes: Vec<&dyn HealthProbe> =
-                vec![&DiskInodeProbe, &CgroupOomProbe, &FdLeakProbe];
+            let mut probes: Vec<&dyn HealthProbe> = if p.seccomp == "watch" {
+                vec![&CgroupOomProbe]
+            } else {
+                vec![&DiskInodeProbe, &CgroupOomProbe, &FdLeakProbe]
+            };
             if p.gpu {
                 probes.push(&gpu)
             }
@@ -821,8 +840,9 @@ async fn monitor(
                 let _ = fs::remove_file(dir(id).join("unsafe"));
             }
             metrics["resource_errors"] = resource_errors.clone();
-            if let Some((event_id, report)) =
-                resource_availability.observe(now(), "resources", &resource_errors)
+            if p.seccomp != "watch"
+                && let Some((event_id, report)) =
+                    resource_availability.observe(now(), "resources", &resource_errors)
             {
                 metrics["resource_telemetry"] = report.details_json.clone();
                 let _ = summary(&r, &report.code, &metrics, peak);
@@ -1106,11 +1126,7 @@ pub async fn daemon() -> Result<()> {
             let _ = summary(&rec, &format!("{reason:?}"), &json!({}), 0);
             rec.transition(&n, RunEvent::Failed { reason }, None)?;
         } else {
-            let policy =
-                n.c.profiles
-                    .get(&rec.spec.profile)
-                    .context("missing profile")?
-                    .clone();
+            let policy = profile_policy(&n.c, &rec.spec.profile)?;
             n.active
                 .lock()
                 .unwrap()

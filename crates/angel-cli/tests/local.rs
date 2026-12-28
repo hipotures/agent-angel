@@ -373,6 +373,68 @@ esac
 }
 
 #[test]
+fn watch_probe_waits_until_http_ready() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let handle = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf);
+            let n = hits_srv.fetch_add(1, Ordering::SeqCst);
+            let status = if n == 0 {
+                "503 Service Unavailable"
+            } else {
+                "200 OK"
+            };
+            let _ = write!(
+                sock,
+                "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
+        }
+    });
+    let h = Home::new();
+    let out = h
+        .command()
+        .args([
+            "watch-probe",
+            "--url",
+            &format!("http://{addr}/healthz"),
+            "--interval",
+            "1",
+            "--timeout",
+            "10",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    handle.join().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["data"]["status"], 200);
+    assert!(hits.load(Ordering::SeqCst) >= 2);
+
+    let missing = h
+        .command()
+        .args(["watch", "--no-wake", "--json"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+}
+
+#[test]
 #[ignore = "requires systemd --user, cgroups v2 and bubblewrap"]
 fn sandbox_on_linux() {
     let h = Home::new();

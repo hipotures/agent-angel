@@ -1,6 +1,6 @@
 ---
 name: a2
-version: "2026-12-28.2 (f4a9515d)"
+version: "2026-12-28.3 (836124c6)"
 description: Check prior runs and test tags, submit long-running local scientific workloads to angeld, respond to wakeups and recover from resource alerts.
 ---
 
@@ -62,6 +62,20 @@ If `a2 doctor --verify-sandbox --json` fails, report the exact failing field or 
 - If `console.ready` is `false` with `"Run a2 doctor from an agent pane to check its identity and account"` while `herdr` is `true`, `HERDR_PANE_ID` (or `TMUX_PANE`) is missing from the calling environment. `herdr: true` only checks `herdr pane list`.
 - Check only whether `HERDR_PANE_ID`, `TMUX_PANE`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, `HOME` and `PATH` are set (do not dump full environments or secrets), and tell the user which variables the launcher must preserve (plus `A2_AGENT`, `A2_ACCOUNT` or profile variables if account detection fails).
 - Never guess `HERDR_PANE_ID` from `herdr pane list`, bypass sandbox verification, or drop wake silently. Only use `--no-wake` if the user authorizes it and the sandbox passes.
+
+## Watch external builds, commands and URLs
+
+Use `a2 watch` to wait for CI builds, deploys, downloads or HTTP endpoints without relaxing the compute sandbox (`cpu-strict` / `gpu-session` stay `network=false`):
+
+```sh
+# Wait for a host command (runs outside bwrap with network access and host CLI auth):
+a2 watch --name hub-v0.2.40 -- gh run watch RUN_ID --exit-status
+
+# Wait for an HTTP endpoint to return 2xx (or --expect-status CODE):
+a2 watch --name hub-ready --url http://angel.homestack.app:8080/healthz --interval 10 --timeout 1800
+```
+
+`a2 watch` auto-creates an isolated directory and `memo.md`, registers the watch in the Hub with the `watch` tag, and wakes the calling pane on completion/failure (use `a2 ack RUN_ID` on wake, or `a2 stop RUN_ID` to cancel). For a test watch, add `--test`.
 
 ## Check agent quota limits
 
