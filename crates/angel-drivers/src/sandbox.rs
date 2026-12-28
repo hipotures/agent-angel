@@ -143,6 +143,7 @@ impl SystemdBwrapDriver {
         }
         argv.push("--".into());
         argv.push("env".into());
+        argv.push("--".into());
         let local_bin = format!("{}/.local/bin", home.display());
         let path_env = match std::env::var("PATH") {
             Ok(existing) if !existing.trim().is_empty() => {
@@ -158,7 +159,6 @@ impl SystemdBwrapDriver {
         for (k, v) in &cmd.env {
             argv.push(format!("{k}={v}"));
         }
-        argv.push("--".into());
         argv.extend(cmd.argv.clone());
         let mut env: Environment = systemd_user_env()
             .into_iter()
@@ -518,6 +518,15 @@ mod tests {
         );
         assert!(!cmd.argv.iter().any(|a| a == "bwrap" || a == "--unshare-net"));
         assert!(cmd.argv.windows(3).any(|w| w == ["gh", "run", "watch"]));
+        // Verify `--` is never placed between NAME=VALUE assignments and the command
+        // (GNU env would try to execute `--` as a program and exit 127).
+        let env_pos = cmd.argv.iter().position(|a| a == "env").unwrap();
+        let after_env = &cmd.argv[env_pos + 1..];
+        let first_assign = after_env.iter().position(|a| a.contains('=')).unwrap();
+        assert!(
+            !after_env[first_assign..].iter().any(|a| a == "--"),
+            "unexpected `--` after env assignments: {after_env:?}"
+        );
     }
 
     #[test]
