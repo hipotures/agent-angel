@@ -435,6 +435,67 @@ fn watch_probe_waits_until_http_ready() {
 }
 
 #[test]
+fn logs_selects_latest_prefix_stderr_and_summary() {
+    let h = Home::new();
+    let runs = h.0.join(".local/state/agent-angel/runs");
+    let old_id = "11111111-1111-4111-8111-111111111111";
+    let new_id = "22222222-2222-4222-8222-222222222222";
+    fs::create_dir_all(runs.join(old_id)).unwrap();
+    fs::create_dir_all(runs.join(new_id)).unwrap();
+    fs::write(
+        runs.join(old_id).join("run.json"),
+        format!(r#"{{"spec":{{"id":"{old_id}","run_name":"older"}},"status":"DONE","start":1000}}"#),
+    )
+    .unwrap();
+    fs::write(runs.join(old_id).join("stdout.log"), "old-1\nold-2\n").unwrap();
+    fs::write(
+        runs.join(new_id).join("run.json"),
+        format!(r#"{{"spec":{{"id":"{new_id}","run_name":"newest"}},"status":"RUNNING","start":2000}}"#),
+    )
+    .unwrap();
+    fs::write(
+        runs.join(new_id).join("stdout.log"),
+        "line-1\nline-2\nline-3\n",
+    )
+    .unwrap();
+    fs::write(runs.join(new_id).join("stderr.log"), "err-1\n").unwrap();
+    fs::write(runs.join(new_id).join("summary.txt"), "sum-ok\n").unwrap();
+
+    // No ID selects the most recently started run.
+    let latest = h.command().args(["logs", "-n", "2"]).output().unwrap();
+    assert!(
+        latest.status.success(),
+        "{}",
+        String::from_utf8_lossy(&latest.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&latest.stdout), "line-2\nline-3\n");
+    assert!(String::from_utf8_lossy(&latest.stderr).contains("22222222"));
+
+    // UUID prefix selects an older run.
+    let older = h.command().args(["logs", "11111111"]).output().unwrap();
+    assert!(older.status.success());
+    assert_eq!(String::from_utf8_lossy(&older.stdout), "old-1\nold-2\n");
+
+    // --stderr and --summary read the requested files.
+    let err = h
+        .command()
+        .args(["logs", "newest", "--stderr", "--json"])
+        .output()
+        .unwrap();
+    assert!(err.status.success());
+    let err_json: Value = serde_json::from_slice(&err.stdout).unwrap();
+    assert_eq!(err_json["data"]["content"], "err-1\n");
+
+    let sum = h
+        .command()
+        .args(["logs", "--summary"])
+        .output()
+        .unwrap();
+    assert!(sum.status.success());
+    assert_eq!(String::from_utf8_lossy(&sum.stdout), "sum-ok\n");
+}
+
+#[test]
 #[ignore = "requires systemd --user, cgroups v2 and bubblewrap"]
 fn sandbox_on_linux() {
     let h = Home::new();

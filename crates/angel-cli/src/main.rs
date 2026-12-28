@@ -148,6 +148,23 @@ enum Cmd {
     Ack {
         id: String,
     },
+    /// Show stdout, stderr or summary logs for a local run (defaults to the most recently started run).
+    Logs {
+        /// Run ID, UUID prefix, or run name. Defaults to the newest started run on this node.
+        id: Option<String>,
+        /// Show stderr.log instead of stdout.log.
+        #[arg(long, conflicts_with = "summary")]
+        stderr: bool,
+        /// Show summary.txt instead of stdout.log.
+        #[arg(long, conflicts_with = "stderr")]
+        summary: bool,
+        /// Number of trailing lines to print (0 = entire file).
+        #[arg(short = 'n', long, default_value_t = 100)]
+        lines: usize,
+        /// Stream new log output as it is written.
+        #[arg(short = 'f', long)]
+        follow: bool,
+    },
     Status {
         #[arg(long,conflicts_with_all=["node","id"])]
         all: bool,
@@ -386,11 +403,211 @@ async fn watch_probe(
         tokio::time::sleep(interval.min(remaining)).await;
     }
 }
+async fn run_logs(
+    id: Option<String>,
+    stderr: bool,
+    summary: bool,
+    lines: usize,
+    follow: bool,
+    as_json: bool,
+) -> Result<Value> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    ensure!(!(follow && as_json), "--follow cannot be combined with --json");
+    let runs_dir = state().join("runs");
+    ensure!(runs_dir.is_dir(), "no local runs found in {}", runs_dir.display());
+    struct LocalRun {
+        id: String,
+        name: Option<String>,
+        state: String,
+        start: i64,
+        dir: PathBuf,
+    }
+    let mut runs = Vec::new();
+    for entry in fs::read_dir(&runs_dir)? {
+        let entry = entry?;
+        let dir = entry.path();
+        let meta = dir.join("run.json");
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&meta) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let run_id = val["spec"]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| entry.file_name().to_string_lossy().into_owned());
+        runs.push(LocalRun {
+            id: run_id,
+            name: val["spec"]["run_name"].as_str().map(str::to_owned),
+            state: val["status"].as_str().unwrap_or("UNKNOWN").to_owned(),
+            start: val["start"].as_i64().unwrap_or(0),
+            dir,
+        });
+    }
+    ensure!(!runs.is_empty(), "no local runs found in {}", runs_dir.display());
+    let chosen = if let Some(query) = id.as_deref() {
+        let needle = query.trim().to_ascii_lowercase();
+        let mut matches: Vec<_> = runs
+            .iter()
+            .filter(|r| r.id.to_ascii_lowercase().starts_with(&needle))
+            .collect();
+        if matches.is_empty() {
+            matches = runs
+                .iter()
+                .filter(|r| r.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(query.trim())))
+                .collect();
+        }
+        match matches.as_slice() {
+            [one] => *one,
+            [] => bail!("no local run matches '{query}'"),
+            many => {
+                let ids: Vec<_> = many
+                    .iter()
+                    .map(|r| r.id.chars().take(8).collect::<String>())
+                    .collect();
+                bail!("ambiguous run '{query}': matches {}", ids.join(", "));
+            }
+        }
+    } else {
+        runs.iter()
+            .max_by_key(|r| r.start)
+            .context("no local runs found")?
+    };
+    let filename = if summary {
+        "summary.txt"
+    } else if stderr {
+        "stderr.log"
+    } else {
+        "stdout.log"
+    };
+    let log_path = chosen.dir.join(filename);
+    let read_tail = |path: &std::path::Path| -> Result<(String, u64)> {
+        let mut file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        let mut content = String::new();
+        // Bound non-zero tail reads to 4 MiB so huge rotated logs stay snappy.
+        let skip = if lines == 0 {
+            0
+        } else {
+            len.saturating_sub(4 * 1024 * 1024)
+        };
+        if skip > 0 {
+            file.seek(SeekFrom::Start(skip))?;
+        }
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)?;
+        content.push_str(&String::from_utf8_lossy(&buf));
+        if skip > 0
+            && let Some(pos) = content.find('\n')
+        {
+            content.drain(..=pos);
+        }
+        let selected = if lines == 0 {
+            content
+        } else {
+            let mut tail: Vec<&str> = content.lines().collect();
+            let start = tail.len().saturating_sub(lines);
+            tail.drain(..start);
+            let mut out = tail.join("\n");
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out
+        };
+        Ok((selected, len))
+    };
+    if as_json {
+        ensure!(
+            log_path.is_file(),
+            "{} not found for run {}",
+            filename,
+            &chosen.id[..chosen.id.len().min(8)]
+        );
+        let (text, _) = read_tail(&log_path)?;
+        return Ok(json!({
+            "run_id": chosen.id,
+            "run_name": chosen.name,
+            "state": chosen.state,
+            "file": filename,
+            "path": log_path,
+            "content": text,
+        }));
+    }
+    let short_id: String = chosen.id.chars().take(8).collect();
+    let label = chosen.name.as_deref().unwrap_or(&short_id);
+    eprintln!("==> {short_id} ({label}, {}) · {filename} <==", chosen.state);
+    let mut pos = if log_path.is_file() {
+        let (text, len) = read_tail(&log_path)?;
+        if !text.is_empty() {
+            print!("{text}");
+            let _ = std::io::stdout().flush();
+        } else if !stderr
+            && !summary
+            && chosen
+                .dir
+                .join("stderr.log")
+                .metadata()
+                .is_ok_and(|m| m.len() > 0)
+        {
+            eprintln!("({filename} is empty; pass --stderr to inspect stderr.log)");
+        }
+        len
+    } else if follow {
+        0
+    } else {
+        if !stderr
+            && !summary
+            && chosen
+                .dir
+                .join("stderr.log")
+                .metadata()
+                .is_ok_and(|m| m.len() > 0)
+        {
+            bail!("{filename} not found for {short_id} (stderr.log has output; pass --stderr)");
+        }
+        bail!("{filename} not found for {short_id}");
+    };
+    if follow {
+        loop {
+            if let Ok(mut file) = fs::File::open(&log_path)
+                && let Ok(meta) = file.metadata()
+            {
+                if meta.len() < pos {
+                    pos = 0;
+                }
+                if meta.len() > pos && file.seek(SeekFrom::Start(pos)).is_ok() {
+                    let mut chunk = Vec::new();
+                    if file.read_to_end(&mut chunk).is_ok() && !chunk.is_empty() {
+                        let _ = std::io::stdout().write_all(&chunk);
+                        let _ = std::io::stdout().flush();
+                        pos += chunk.len() as u64;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    Ok(Value::Null)
+}
 async fn execute(cli: Cli) -> Result<Value> {
     use Cmd::*;
     if matches!(cli.cmd, Daemon) {
         daemon().await?;
         return Ok(Value::Null);
+    }
+    if let Logs {
+        id,
+        stderr,
+        summary,
+        lines,
+        follow,
+    } = cli.cmd
+    {
+        return run_logs(id, stderr, summary, lines, follow, cli.json).await;
     }
     if let WatchProbe {
         url,
@@ -413,7 +630,7 @@ async fn execute(cli: Cli) -> Result<Value> {
     let get = |s: &str| client.get(format!("{base}/{s}"));
     let post = |s: &str| client.post(format!("{base}/{s}")).json(&json!({}));
     let req = match cli.cmd {
-        Daemon | Install { .. } | Skill | WatchProbe { .. } => unreachable!(),
+        Daemon | Install { .. } | Skill | WatchProbe { .. } | Logs { .. } => unreachable!(),
         Doctor { verify_sandbox } => return setup::doctor(&c, verify_sandbox).await,
         Sessions { action } => match action {
             SessionAction::List => get("sessions"),
@@ -834,13 +1051,14 @@ fn main() -> std::process::ExitCode {
         .enable_all()
         .build()
         .unwrap();
+    let is_logs = matches!(cli.cmd, Cmd::Logs { .. });
     match rt.block_on(execute(cli)) {
         Ok(v) => {
             if json {
                 println!("{}", json!({"schema_version":1,"ok":true,"data":v}))
             } else if let (Some(opts), Some(rows)) = (status_opts, v.as_array()) {
                 human::runs_compact(rows, opts)
-            } else {
+            } else if !is_logs {
                 human(&v)
             }
             std::process::ExitCode::SUCCESS
