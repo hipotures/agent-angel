@@ -153,6 +153,15 @@ enum Cmd {
         all: bool,
         #[arg(long, conflicts_with = "id")]
         node: Option<String>,
+        /// Maximum number of runs to show in human output (0 = unlimited).
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Hide test runs in human output.
+        #[arg(long)]
+        no_tests: bool,
+        /// Show all columns without truncation or row limit.
+        #[arg(long)]
+        wide: bool,
         id: Option<String>,
     },
     History {
@@ -798,6 +807,20 @@ fn main() -> std::process::ExitCode {
         Err(e) => e.exit(),
     };
     let json = cli.json;
+    let status_opts = match &cli.cmd {
+        Cmd::Status {
+            limit,
+            no_tests,
+            wide,
+            id: None,
+            ..
+        } => Some(human::StatusOptions {
+            limit: *limit,
+            no_tests: *no_tests,
+            wide: *wide,
+        }),
+        _ => None,
+    };
     if matches!(cli.cmd, Cmd::Skill) {
         if json {
             println!("{}", json!({"schema_version":1,"ok":true,"data":SKILL}));
@@ -815,6 +838,8 @@ fn main() -> std::process::ExitCode {
         Ok(v) => {
             if json {
                 println!("{}", json!({"schema_version":1,"ok":true,"data":v}))
+            } else if let (Some(opts), Some(rows)) = (status_opts, v.as_array()) {
+                human::runs_compact(rows, opts)
             } else {
                 human(&v)
             }

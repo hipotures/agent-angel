@@ -506,6 +506,213 @@ fn format_quotas(rows: &[Value], p: &Palette) -> String {
     out.join("\n")
 }
 
+#[derive(Clone, Copy)]
+pub struct StatusOptions {
+    pub limit: usize,
+    pub no_tests: bool,
+    pub wide: bool,
+}
+
+fn terminal_width() -> usize {
+    if let Ok(cols) = std::env::var("COLUMNS")
+        && let Ok(n) = cols.trim().parse::<usize>()
+        && n >= 40
+    {
+        return n;
+    }
+    if std::io::stdout().is_terminal()
+        && let Ok(out) = std::process::Command::new("stty")
+            .arg("size")
+            .stdin(std::process::Stdio::inherit())
+            .output()
+        && out.status.success()
+        && let Ok(text) = std::str::from_utf8(&out.stdout)
+        && let Some(cols) = text.split_whitespace().nth(1)
+        && let Ok(n) = cols.parse::<usize>()
+        && n >= 40
+    {
+        return n;
+    }
+    120
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max {
+        text.to_owned()
+    } else if max == 1 {
+        "…".to_owned()
+    } else {
+        format!("{}…", text.chars().take(max - 1).collect::<String>())
+    }
+}
+
+fn compact_stamp(t: i64) -> String {
+    OffsetDateTime::from_unix_timestamp(t)
+        .ok()
+        .and_then(|d| d.format(format_description!("[month]-[day] [hour]:[minute]")).ok())
+        .unwrap_or_else(|| "-".into())
+}
+
+fn is_active_run(row: &Value) -> bool {
+    let state = row["state"].as_str().unwrap_or("");
+    matches!(state, "RUNNING" | "QUEUED" | "PAUSED" | "SUBMITTED" | "HUNG")
+        || row["wake_state"]
+            .as_str()
+            .is_some_and(|w| !w.is_empty() && w != "ACKED")
+}
+
+fn state_color<'a>(state: &str, p: &'a Palette) -> &'a str {
+    match state {
+        "DONE" | "ACKED" | "APPROVED" | "ACTIVE" => p.green,
+        "RUNNING" | "WAKING" | "READY_TO_WAKE" => p.cyan,
+        "QUEUED" | "PAUSED" | "WAITING_QUOTA" | "HELD" => p.yellow,
+        "FAILED" | "HUNG" | "REVOKED" => p.red,
+        _ => p.dim,
+    }
+}
+
+fn format_runs_compact(rows: &[Value], opts: StatusOptions, width: usize, p: &Palette) -> String {
+    if rows.is_empty() {
+        return "No entries".to_owned();
+    }
+    if opts.wide {
+        table(rows, RUN);
+        return String::new();
+    }
+    let total = rows.len();
+    let filtered: Vec<&Value> = rows
+        .iter()
+        .filter(|r| !opts.no_tests || r["is_test"] != true)
+        .collect();
+    let hidden_tests = total - filtered.len();
+
+    let mut shown: Vec<&Value> = Vec::new();
+    if opts.limit == 0 || filtered.len() <= opts.limit {
+        shown.extend(filtered.iter().copied());
+    } else {
+        // Always include active runs so live jobs/unacked wakes are never hidden.
+        let mut active = Vec::new();
+        let mut recent = Vec::new();
+        for row in &filtered {
+            if is_active_run(row) {
+                active.push(*row);
+            } else {
+                recent.push(*row);
+            }
+        }
+        let room = opts.limit.saturating_sub(active.len());
+        shown.extend(active);
+        shown.extend(recent.into_iter().take(room));
+    }
+    if shown.is_empty() {
+        return format!(
+            "No runs to show ({total} hidden; use --limit 0 or omit --no-tests)."
+        );
+    }
+
+    let raw_rows: Vec<(String, String, String, String, String, String, String, String, String)> =
+        shown
+            .iter()
+            .map(|r| {
+                let state = r["state"].as_str().unwrap_or("-").to_owned();
+                let id = clean(r["run_id"].as_str().unwrap_or("-"));
+                let node = clean(r["hostname"].as_str().unwrap_or("-"));
+                let run = clean(r["run_name"].as_str().unwrap_or("-"));
+                let time = r["started_at"]
+                    .as_i64()
+                    .filter(|&t| t > 0)
+                    .map(compact_stamp)
+                    .unwrap_or_else(|| "-".into());
+                let dur = cell(r, "duration");
+                let exit = cell(r, "exit_code");
+                let wake = r["wake_state"].as_str().unwrap_or("-").to_owned();
+                let tags = cell(r, "tags");
+                let tags = if tags == "-" { String::new() } else { tags };
+                (state, id, node, run, time, dur, exit, wake, tags)
+            })
+            .collect();
+
+    let state_w = raw_rows.iter().map(|r| r.0.len()).max().unwrap_or(5).max(5);
+    let id_w = raw_rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(2).max(2);
+    let node_w = raw_rows.iter().map(|r| r.2.chars().count()).max().unwrap_or(4).max(4);
+    let time_w = raw_rows.iter().map(|r| r.4.len()).max().unwrap_or(4).max(4);
+    let dur_w = raw_rows.iter().map(|r| r.5.len()).max().unwrap_or(3).max(3);
+    let exit_w = raw_rows.iter().map(|r| r.6.len()).max().unwrap_or(4).max(4);
+    let wake_w = raw_rows.iter().map(|r| r.7.len()).max().unwrap_or(4).max(4);
+    let has_tags = raw_rows.iter().any(|r| !r.8.is_empty());
+
+    let fixed_w = state_w + id_w + node_w + time_w + dur_w + exit_w + wake_w + 14;
+    let remaining = width.saturating_sub(fixed_w);
+    let max_run = raw_rows.iter().map(|r| r.3.chars().count()).max().unwrap_or(3).max(3);
+    let run_w = if remaining >= 16 {
+        max_run.clamp(12, remaining.min(40))
+    } else {
+        max_run.min(18)
+    };
+    let show_tags = has_tags && remaining > run_w + 8;
+
+    let mut out = Vec::new();
+    out.push(format!(
+        "{}{:<state_w$}  {:<id_w$}  {:<node_w$}  {:<run_w$}  {:<time_w$}  {:<dur_w$}  {:>exit_w$}  {:<wake_w$}{}{}",
+        p.bold, "STATE", "ID", "NODE", "RUN", "TIME", "DUR", "EXIT", "WAKE",
+        if show_tags { "  TAGS" } else { "" },
+        p.reset
+    ));
+    for r in &raw_rows {
+        let color = state_color(&r.0, p);
+        let run = truncate_chars(&r.3, run_w);
+        let tags_part = if show_tags && !r.8.is_empty() {
+            let max_tags = width.saturating_sub(fixed_w + run_w + 2);
+            let t = truncate_chars(&format!("[{}]", r.8), max_tags.max(6));
+            format!("  {}{t}{}", p.dim, p.reset)
+        } else {
+            String::new()
+        };
+        out.push(format!(
+            "{color}{:<state_w$}{}  {}{:<id_w$}{}  {:<node_w$}  {:<run_w$}  {}{:<time_w$}{}  {:<dur_w$}  {:>exit_w$}  {:<wake_w$}{tags_part}",
+            r.0, p.reset,
+            p.dim, r.1, p.reset,
+            r.2,
+            run,
+            p.dim, r.4, p.reset,
+            r.5,
+            r.6,
+            r.7,
+        ));
+    }
+    if shown.len() < total {
+        let mut notes = Vec::new();
+        if hidden_tests > 0 {
+            notes.push(format!("{hidden_tests} test hidden"));
+        }
+        let extra = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", notes.join(", "))
+        };
+        out.push(String::new());
+        out.push(format!(
+            "{}Showing {} of {} runs{extra}. Use --limit 0 for all, --no-tests to hide tests, or --wide for full table.{}",
+            p.dim,
+            shown.len(),
+            total,
+            p.reset
+        ));
+    }
+    out.join("\n")
+}
+
+pub fn runs_compact(rows: &[Value], opts: StatusOptions) {
+    let text = format_runs_compact(rows, opts, terminal_width(), &Palette::detect());
+    if !text.is_empty() {
+        println!("{text}");
+    }
+}
+
 pub fn human(value: &Value) {
     match value {
         Value::Array(rows) if rows.is_empty() => println!("No entries"),
@@ -735,5 +942,61 @@ mod tests {
         assert!(text.contains("LOW    codex        Work"));
         assert!(text.contains("(retry 60s)"));
         assert!(text.contains("5h:      -  week:  99.0%  (missing 5h remaining percentage)"));
+    }
+
+    #[test]
+    fn formats_compact_runs_without_wrapping() {
+        let mut rows = vec![serde_json::json!({
+            "run_id": "1b00cb04-0000-0000-0000-000000000000",
+            "session_id": "s1",
+            "session_name": "watch-1b00cb04",
+            "run_name": "zenodo-draft-25730204-full",
+            "hostname": "gpu",
+            "state": "RUNNING",
+            "started_at": 1798492620,
+            "finished_at": null,
+            "exit_code": null,
+            "wake_state": null,
+            "tags": ["watch"],
+            "is_test": false,
+        })];
+        for i in 0..25 {
+            rows.push(serde_json::json!({
+                "run_id": format!("{i:08x}-0000-0000-0000-000000000000"),
+                "session_id": "s2",
+                "session_name": "test-session-very-long-name-1234567890",
+                "run_name": format!("step-{i}"),
+                "hostname": "gpu",
+                "state": "DONE",
+                "started_at": 1798400000 - i * 60,
+                "finished_at": 1798400060 - i * 60,
+                "exit_code": 0,
+                "wake_state": "ACKED",
+                "tags": ["test"],
+                "is_test": true,
+            }));
+        }
+        let text = format_runs_compact(
+            &rows,
+            StatusOptions {
+                limit: 5,
+                no_tests: false,
+                wide: false,
+            },
+            110,
+            &Palette::new(false),
+        );
+        assert!(text.contains("RUNNING"));
+        assert!(text.contains("zenodo-draft-25730204-full"));
+        assert!(text.contains("Showing 5 of 26 runs"));
+        for line in text.lines() {
+            if !line.starts_with("Showing ") {
+                assert!(
+                    line.chars().count() <= 110,
+                    "line wrapped ({}): {line}",
+                    line.chars().count()
+                );
+            }
+        }
     }
 }
