@@ -2,10 +2,10 @@
 use angel_core::*;
 
 pub fn quota_ready(decision: &QuotaDecision) -> bool {
+    let valid = |n: f64| (MIN_REMAINING_QUOTA_PCT..=100.0).contains(&n);
     decision.allowed
-        && [decision.remaining_5h_pct, decision.remaining_weekly_pct]
-            .into_iter()
-            .all(|p| p.is_some_and(|n| (MIN_REMAINING_QUOTA_PCT..=100.0).contains(&n)))
+        && decision.remaining_weekly_pct.is_some_and(valid)
+        && decision.remaining_5h_pct.is_none_or(valid)
 }
 
 /// Recheck quota frequently even when a provider reports a distant reset or cache expiry.
@@ -49,6 +49,12 @@ mod tests {
             d.remaining_weekly_pct = v;
             assert!(!quota_ready(&d));
         }
+        // Plans without a 5h window are allowed as long as the weekly limit is healthy.
+        d.remaining_5h_pct = None;
+        d.remaining_weekly_pct = Some(99.);
+        assert!(quota_ready(&d));
+        d.remaining_weekly_pct = Some(4.);
+        assert!(!quota_ready(&d));
         assert_eq!(retry_secs(0), 30);
         assert_eq!(retry_secs(u32::MAX), 900);
     }

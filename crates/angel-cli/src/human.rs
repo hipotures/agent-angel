@@ -473,11 +473,10 @@ fn format_quotas(rows: &[Value], p: &Palette) -> String {
             .or_else(|| r["id"].as_str())
             .unwrap_or("-");
         let email = r["email"].as_str().unwrap_or("-");
-        let detail = if let Some(err) = r["error"].as_str().filter(|s| !s.is_empty()) {
-            err.to_owned()
-        } else if status == "disabled" {
+        let has_pct = r["remaining_5h_pct"].is_number() || r["remaining_weekly_pct"].is_number();
+        let detail = if status == "disabled" {
             "disabled".to_owned()
-        } else {
+        } else if has_pct {
             let mut s = format!(
                 "5h: {:>6}  week: {:>6}",
                 fmt_pct(&r["remaining_5h_pct"]),
@@ -486,7 +485,18 @@ fn format_quotas(rows: &[Value], p: &Palette) -> String {
             if let Some(secs) = r["retry_after_secs"].as_u64() {
                 s.push_str(&format!("  (retry {secs}s)"));
             }
+            if let Some(err) = r["error"].as_str().filter(|s| !s.is_empty()) {
+                s.push_str(&format!("  ({err})"));
+            }
             s
+        } else if let Some(err) = r["error"].as_str().filter(|s| !s.is_empty()) {
+            err.to_owned()
+        } else {
+            format!(
+                "5h: {:>6}  week: {:>6}",
+                fmt_pct(&r["remaining_5h_pct"]),
+                fmt_pct(&r["remaining_weekly_pct"])
+            )
         };
         out.push(format!(
             "  {color}{level:<5}{}  {provider:<prov_w$}  {name:<name_w$}  {}{email:<email_w$}{}  {detail}",
@@ -703,6 +713,20 @@ mod tests {
                 "retry_after_secs": 60,
                 "error": null,
             }),
+            serde_json::json!({
+                "id": "p3",
+                "provider": "codex",
+                "display_name": "WeeklyOnly",
+                "email": "weekly@example.com",
+                "enabled": true,
+                "status": "missing",
+                "allowed": false,
+                "remaining_5h_pct": null,
+                "remaining_weekly_pct": 99.0,
+                "required_pct": 5.0,
+                "retry_after_secs": null,
+                "error": "missing 5h remaining percentage",
+            }),
         ];
         let text = format_quotas(&rows, &Palette::new(false));
         assert!(text.contains("Quotas\n"));
@@ -710,5 +734,6 @@ mod tests {
         assert!(text.contains("5h:  82.5%  week:  64.0%"));
         assert!(text.contains("LOW    codex        Work"));
         assert!(text.contains("(retry 60s)"));
+        assert!(text.contains("5h:      -  week:  99.0%  (missing 5h remaining percentage)"));
     }
 }

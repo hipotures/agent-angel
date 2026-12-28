@@ -35,12 +35,12 @@ impl HttpJsonQuotaProvider {
         } else {
             effective_limits(v)
         };
+        let valid = |n: f64| (MIN_REMAINING_QUOTA_PCT..=100.0).contains(&n);
         QuotaDecision {
             allowed: v["stale"] != true
                 && v["error"].is_null()
-                && [a, b]
-                    .iter()
-                    .all(|n| n.is_some_and(|x| (MIN_REMAINING_QUOTA_PCT..=100.0).contains(&x))),
+                && b.is_some_and(valid)
+                && a.is_none_or(valid),
             remaining_5h_pct: a,
             remaining_weekly_pct: b,
             retry_after_secs: v["retry_after"].as_u64(),
@@ -304,8 +304,8 @@ impl QuotaProvider for HttpJsonQuotaProvider {
             Some("stale quota snapshot")
         } else if !snapshot["error"].is_null() {
             Some("quota provider reported an error")
-        } else if decision.remaining_5h_pct.is_none() || decision.remaining_weekly_pct.is_none() {
-            Some("quota snapshot missing 5h or weekly remaining percentage")
+        } else if decision.remaining_weekly_pct.is_none() {
+            Some("quota snapshot missing weekly remaining percentage")
         } else {
             None
         };
@@ -435,12 +435,10 @@ impl QuotaProvider for HttpJsonQuotaProvider {
                                     .map(str::to_owned)
                                     .or_else(|| Some("quota provider reported an error".into())),
                             )
-                        } else if decision.remaining_5h_pct.is_none()
-                            || decision.remaining_weekly_pct.is_none()
-                        {
+                        } else if decision.remaining_weekly_pct.is_none() {
                             (
                                 "missing".into(),
-                                Some("missing 5h or weekly remaining percentage".into()),
+                                Some("missing weekly remaining percentage".into()),
                             )
                         } else if decision.remaining_5h_pct == Some(0.0)
                             || decision.remaining_weekly_pct == Some(0.0)
@@ -780,6 +778,35 @@ mod tests {
         assert!(d.allowed);
         assert_eq!(d.remaining_5h_pct, Some(30.0));
         assert_eq!(d.remaining_weekly_pct, Some(77.0));
+
+        // Plans with only a weekly limit (no 5h window) are allowed when weekly >= 5%.
+        let weekly_only = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {"id": "seven_day", "label": "7-day", "model": null, "window_minutes": 10080, "used_percent": 1.0}
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&weekly_only);
+        assert!(d.allowed);
+        assert_eq!(d.remaining_5h_pct, None);
+        assert_eq!(d.remaining_weekly_pct, Some(99.0));
+
+        let weekly_only_low = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {"id": "seven_day", "label": "7-day", "model": null, "window_minutes": 10080, "used_percent": 96.0}
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&weekly_only_low);
+        assert!(!d.allowed);
+        assert_eq!(d.remaining_5h_pct, None);
+        assert_eq!(d.remaining_weekly_pct, Some(4.0));
     }
 
     #[test]
