@@ -1,5 +1,6 @@
 ---
 name: a2
+version: "2026-12-28.1 (2bde54ee)"
 description: Check prior runs and test tags, submit long-running local scientific workloads to angeld, respond to wakeups and recover from resource alerts.
 ---
 

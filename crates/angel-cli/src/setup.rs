@@ -38,7 +38,7 @@ fn ensure_idle() -> Result<()> {
     Ok(())
 }
 
-fn install_skills() -> Result<Vec<PathBuf>> {
+fn skill_paths() -> Vec<PathBuf> {
     let root = home();
     let mut paths = vec![
         root.join(".local/share/agent-angel/SKILL.md"),
@@ -46,8 +46,6 @@ fn install_skills() -> Result<Vec<PathBuf>> {
         root.join(".claude/skills/a2/SKILL.md"),
         root.join(".gemini/config/skills/a2/SKILL.md"),
     ];
-    // Refresh existing legacy or custom installations alongside the shared
-    // discovery locations, so an older, higher-priority copy cannot shadow it.
     for legacy in [
         ".codex/skills/a2",
         ".gemini/skills/a2",
@@ -65,6 +63,69 @@ fn install_skills() -> Result<Vec<PathBuf>> {
     }
     paths.sort();
     paths.dedup();
+    paths
+}
+
+pub fn skill_version(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("---\n")?;
+    let end = rest.find("\n---\n")?;
+    rest[..end].lines().find_map(|line| {
+        let value = line.strip_prefix("version:")?.trim();
+        let unquoted = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(value)
+            .trim();
+        (!unquoted.is_empty()).then(|| unquoted.to_owned())
+    })
+}
+
+pub fn skill_declared_hash(version: &str) -> Option<&str> {
+    let start = version.rfind('(')?;
+    let hash = version[start + 1..].strip_suffix(')')?;
+    (hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
+pub fn skill_body_hash(text: &str) -> String {
+    let body = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.find("\n---\n").map(|pos| &rest[pos + "\n---\n".len()..]))
+        .unwrap_or(text);
+    angel_node::sha256_hex(body.as_bytes())[..8].to_owned()
+}
+
+pub fn skill_status() -> Value {
+    let bundled = crate::SKILL;
+    let version = skill_version(bundled);
+    let body_hash = skill_body_hash(bundled);
+    let declared_hash = version.as_deref().and_then(skill_declared_hash);
+    let hash_ok = declared_hash.is_none_or(|declared| declared.eq_ignore_ascii_case(&body_hash));
+    let mut synced = true;
+    let mut copies = Vec::new();
+    for path in skill_paths() {
+        let content = fs::read_to_string(&path).ok();
+        let copy_synced = content.as_deref() == Some(bundled);
+        if !copy_synced {
+            synced = false;
+        }
+        copies.push(json!({
+            "path": path,
+            "version": content.as_deref().and_then(skill_version),
+            "synced": copy_synced,
+        }));
+    }
+    json!({
+        "version": version,
+        "body_hash": body_hash,
+        "hash_ok": hash_ok,
+        "synced": synced,
+        "copies": copies,
+    })
+}
+
+fn install_skills() -> Result<Vec<PathBuf>> {
+    let paths = skill_paths();
     for path in &paths {
         fs::create_dir_all(path.parent().unwrap())?;
         atomic(path, crate::SKILL.as_bytes())?;
@@ -135,7 +196,7 @@ pub fn install(url: Option<String>, driver: Option<String>) -> Result<Value> {
         "systemd user restart failed"
     );
     Ok(
-        json!({"installed":bin,"service":"angeld.service","restarted":was_active,"skills":skills,"skill_command":"a2 --skill"}),
+        json!({"installed":bin,"service":"angeld.service","restarted":was_active,"skills":skills,"skill_version":skill_version(crate::SKILL),"skill_command":"a2 --skill"}),
     )
 }
 pub fn current_driver(c: &Config) -> &str {
@@ -207,6 +268,7 @@ pub async fn doctor(c: &Config, verify: bool) -> Result<Value> {
     let mut v = json!({"hub":reqwest::Client::new().get(format!("{}/healthz",c.hub_url.trim_end_matches('/'))).timeout(std::time::Duration::from_secs(5)).send().await.is_ok_and(|r|r.status().is_success()),
  "systemd":systemd_ok,"linger":status.is_ok_and(|s|s.stdout==b"yes\n"),"herdr":ok("herdr",&["pane","list"]),"tmux":ok("tmux",&["-V"]),"bwrap":ok("bwrap",&["--version"]),"nvml":angel_drivers::nvml_available(),"cgroups":std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists(),"angeld":state().join("socket").exists()});
     v["console"] = console_status(c).await;
+    v["skills"] = skill_status();
     if verify {
         for (name, p) in &c.profiles {
             if p.gpu && !std::path::Path::new("/dev/nvidiactl").exists() {

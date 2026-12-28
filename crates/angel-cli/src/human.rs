@@ -243,8 +243,13 @@ fn format_install(value: &Value, p: &Palette) -> String {
             .collect();
         labels.sort();
         labels.dedup();
+        let labels_str = labels.join(", ");
+        let detail = match value["skill_version"].as_str() {
+            Some(version) => format!("{version} ({labels_str})"),
+            None => labels_str,
+        };
         p.section(&mut out, "Skills", false);
-        p.row(&mut out, "OK", "Synced", &labels.join(", "));
+        p.row(&mut out, "OK", "Synced", &detail);
     }
     out.join("\n")
 }
@@ -335,6 +340,65 @@ fn format_doctor(value: &Value, p: &Palette) -> String {
             p.row(&mut out, "WARN", "Pane", &format!("{driver}: {error}"));
         } else {
             p.row(&mut out, "WARN", "Pane", &format!("{driver}: account missing"));
+        }
+    }
+
+    if let Some(skills) = value["skills"].as_object() {
+        p.section(&mut out, "Skills", false);
+        let version = skills
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("unversioned");
+        let body_hash = skills
+            .get("body_hash")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        if skills.get("hash_ok") == Some(&Value::Bool(false)) {
+            p.row(
+                &mut out,
+                "WARN",
+                "Hash",
+                &format!("declared {version}, actual body {body_hash}"),
+            );
+        }
+        let copies = skills
+            .get("copies")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if skills.get("synced") == Some(&Value::Bool(true)) {
+            let mut labels: Vec<String> = vec!["bundled".to_owned()];
+            labels.extend(
+                copies
+                    .iter()
+                    .filter_map(|c| c["path"].as_str())
+                    .map(short_skill_location),
+            );
+            labels.dedup();
+            p.row(
+                &mut out,
+                "OK",
+                "Synced",
+                &format!("{version} ({})", labels.join(", ")),
+            );
+        } else {
+            let mut stale = Vec::new();
+            for copy in copies {
+                if copy["synced"] != true {
+                    let loc = copy["path"]
+                        .as_str()
+                        .map(short_skill_location)
+                        .unwrap_or_else(|| "?".to_owned());
+                    let ver = copy["version"].as_str().unwrap_or("missing");
+                    stale.push(format!("{loc} ({ver})"));
+                }
+            }
+            p.row(
+                &mut out,
+                "FAIL",
+                "Synced",
+                &format!("bundled {version}; out of sync: {}", stale.join(", ")),
+            );
         }
     }
 
@@ -511,5 +575,18 @@ mod tests {
         assert!(text.contains("INFO  GPU        NVML unavailable"));
         assert!(text.contains("Console\n  OK    Drivers    herdr, tmux"));
         assert!(text.contains("OK    Pane       herdr (ANTIGRAVITY, w1:p1, user@example.com)"));
+    }
+
+    #[test]
+    fn bundled_skill_version_hash_matches_body() {
+        let skill = include_str!("../../../skills/a2/SKILL.md");
+        let version = crate::setup::skill_version(skill).expect("missing version in SKILL.md");
+        let declared =
+            crate::setup::skill_declared_hash(&version).expect("version must end with (<sha8>)");
+        let actual = crate::setup::skill_body_hash(skill);
+        assert_eq!(
+            declared, actual,
+            "skills/a2/SKILL.md body hash changed; update version to include ({actual})"
+        );
     }
 }

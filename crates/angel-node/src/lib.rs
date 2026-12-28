@@ -3,6 +3,11 @@ use angel_core::*;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 pub fn heartbeat_alarm(state: RunState, silence: Option<Duration>) -> bool {
     state == RunState::Running && silence.is_some_and(|s| s >= Duration::from_secs(120))
 }
