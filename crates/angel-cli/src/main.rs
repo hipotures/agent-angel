@@ -83,6 +83,9 @@ enum Cmd {
         resume_cmd: Option<String>,
         #[arg(long, conflicts_with = "reset_session")]
         no_wake: bool,
+        /// Force wake binding even when the agent or multiplexer cannot be auto-detected (set A2_AGENT and A2_DRIVER/--account if needed).
+        #[arg(long, conflicts_with = "no_wake")]
+        force_wake: bool,
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
@@ -282,21 +285,36 @@ async fn execute(cli: Cli) -> Result<Value> {
             command,
             resume_cmd,
             no_wake,
+            force_wake,
         } => {
             let path = session_dir.canonicalize()?;
             let node = angel_node::node_id(&state())?;
             let console = if no_wake {
                 None
             } else {
-                let mut target = Terminal::new(setup::current_driver(&c))?
+                let mut target = match Terminal::new(setup::current_driver(&c))?
                     .detect_current()
-                    .await?;
+                    .await
+                {
+                    Ok(target) => target,
+                    Err(error) if setup::is_unidentified_pane_error(&error.to_string()) => {
+                        if force_wake {
+                            bail!(
+                                "--force-wake could not auto-detect the agent in this pane; set A2_AGENT=claude|codex|gemini|agy (and A2_DRIVER=herdr|tmux or --account=<id> if needed)"
+                            );
+                        }
+                        bail!(
+                            "no agent detected in this pane (looks like a plain shell console); wakes do not work in a shell. Re-run with --no-wake, or pass --force-wake with A2_AGENT=claude|codex|gemini|agy (and --account=<id> if needed)"
+                        );
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 if let Some(a) = account {
                     target.account_id = a
                 }
                 ensure!(
                     !target.account_id.trim().is_empty(),
-                    "set --account or A2_ACCOUNT"
+                    "cannot detect account for wakeup; set --account or A2_ACCOUNT (or pass --no-wake from a shell)"
                 );
                 Some(target)
             };

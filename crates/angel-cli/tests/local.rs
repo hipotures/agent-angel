@@ -263,6 +263,116 @@ fn submit_tags_and_test_alias_reach_daemon() {
 }
 
 #[test]
+fn shell_pane_reports_info_and_submit_suggests_no_wake() {
+    let h = Home::new();
+    let state = h.0.join(".local/state/agent-angel");
+    let config = h.0.join(".config/agent-angel");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(state.join("node_id"), RunId::random().to_string()).unwrap();
+    fs::write(
+        config.join("node.toml"),
+        "hub_url = \"http://127.0.0.1:1\"\ndriver = \"herdr\"\n\n[profiles]\n",
+    )
+    .unwrap();
+    let pid = std::process::id();
+    let herdr = h.0.join("herdr");
+    fs::write(
+        &herdr,
+        format!(
+            r#"#!/bin/sh
+case "$1 $2" in
+  "agent get") printf '{{"result":{{}}}}\n' ;;
+  "pane process-info") printf '{{"result":{{"foreground_pid":{pid}}}}}\n' ;;
+  *) printf '{{"result":{{"panes":[]}}}}\n' ;;
+esac
+"#
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let doctor = h
+        .command()
+        .env("PATH", &h.0)
+        .env("HERDR_PANE_ID", "w1:p9")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("A2_AGENT")
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        doctor.status.success(),
+        "{}",
+        String::from_utf8_lossy(&doctor.stdout)
+    );
+    let doc_json: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(doc_json["data"]["console"]["ready"], false);
+    assert_eq!(doc_json["data"]["console"]["shell_pane"], true);
+    assert!(doc_json["data"]["console"].get("error").is_none());
+    assert!(
+        doc_json["data"]["console"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--no-wake")
+    );
+
+    let memo = h.0.join("memo.md");
+    fs::write(&memo, "Test memo.\n").unwrap();
+    let submit = h
+        .command()
+        .env("PATH", &h.0)
+        .env("HERDR_PANE_ID", "w1:p9")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("A2_AGENT")
+        .args([
+            "submit",
+            "--memo",
+            memo.to_str().unwrap(),
+            "--session-dir",
+            h.0.to_str().unwrap(),
+            "--json",
+            "--",
+            "true",
+        ])
+        .output()
+        .unwrap();
+    assert!(!submit.status.success());
+    let msg = serde_json::from_slice::<Value>(&submit.stdout).unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(msg.contains("--no-wake"), "{msg}");
+    assert!(msg.contains("--force-wake"), "{msg}");
+
+    let forced = h
+        .command()
+        .env("PATH", &h.0)
+        .env("HERDR_PANE_ID", "w1:p9")
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("A2_AGENT")
+        .args([
+            "submit",
+            "--force-wake",
+            "--memo",
+            memo.to_str().unwrap(),
+            "--session-dir",
+            h.0.to_str().unwrap(),
+            "--json",
+            "--",
+            "true",
+        ])
+        .output()
+        .unwrap();
+    assert!(!forced.status.success());
+    let forced_msg = serde_json::from_slice::<Value>(&forced.stdout).unwrap()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(forced_msg.contains("A2_AGENT"), "{forced_msg}");
+}
+
+#[test]
 #[ignore = "requires systemd --user, cgroups v2 and bubblewrap"]
 fn sandbox_on_linux() {
     let h = Home::new();

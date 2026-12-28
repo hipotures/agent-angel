@@ -150,6 +150,10 @@ pub fn current_driver(c: &Config) -> &str {
     }
 }
 
+pub fn is_unidentified_pane_error(error: &str) -> bool {
+    error.contains("cannot identify the agent in this pane")
+}
+
 pub async fn console_status(c: &Config) -> Value {
     let driver = current_driver(c);
     let variable = if matches!(driver, "herdr" | "herder") {
@@ -170,6 +174,14 @@ pub async fn console_status(c: &Config) -> Value {
         Ok(console) => {
             json!({"driver":console.driver,"pane_id":console.target,"agent":console.agent,
             "account_id":console.account_id,"ready":!console.account_id.trim().is_empty()})
+        }
+        Err(error) if is_unidentified_pane_error(&error.to_string()) => {
+            json!({
+                "driver": driver,
+                "ready": false,
+                "shell_pane": true,
+                "message": "shell pane (no agent detected; wakes require an agent pane, use --no-wake from a shell)"
+            })
         }
         Err(error) => json!({"driver":driver,"ready":false,"error":error.to_string()}),
     }
