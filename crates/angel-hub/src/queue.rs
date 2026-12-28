@@ -241,7 +241,7 @@ pub async fn tick(h: &Hub) -> Result<()> {
                         format!(", provider retry after {secs}s")
                     });
                     format!(
-                        "Quota unavailable · remaining 5h: {}, weekly: {} · required: 10%{provider_retry} · recheck in {retry}s",
+                        "Quota unavailable · remaining 5h: {}, weekly: {} · required: {MIN_REMAINING_QUOTA_PCT:.0}%{provider_retry} · recheck in {retry}s",
                         percent(d.remaining_5h_pct),
                         percent(d.remaining_weekly_pct)
                     )

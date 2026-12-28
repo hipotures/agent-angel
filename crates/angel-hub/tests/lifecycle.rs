@@ -226,7 +226,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
                         return Err(axum::http::StatusCode::NOT_FOUND);
                     }
                     Ok(Json(json!({"snapshot":{"limits":[
-                        {"window_minutes":300,"used_percent":if id=="profile-4" {94} else {84}},
+                        {"window_minutes":300,"used_percent":if id=="profile-4" {96} else {84}},
                         {"window_minutes":10080,"used_percent":68}
                     ]}})))
                 },
@@ -798,7 +798,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         .json::<Value>()
         .await?;
     assert_eq!(status["account_id"], "account-4");
-    // Wait for the quota provider to block the corrected account at 6% remaining.
+    // Wait for the quota provider to block the corrected account at 4% remaining.
     let mut blocked = false;
     for _ in 0..50 {
         let status = client
@@ -811,7 +811,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
         if status["wakes"][0]["last_error"]
             .as_str()
             .is_some_and(|error| {
-                error.contains("remaining 5h: 6.00%, weekly: 32.00% · required: 10%")
+                error.contains("remaining 5h: 4.00%, weekly: 32.00% · required: 5%")
             })
         {
             blocked = true;

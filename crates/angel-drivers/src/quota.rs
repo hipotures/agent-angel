@@ -17,31 +17,30 @@ impl HttpJsonQuotaProvider {
         }
     }
     pub fn decision(v: &Value) -> QuotaDecision {
-        let limit = |mins: i64, key: &str| {
-            if let Ok(path) = std::env::var(key) {
-                return v.pointer(&path).and_then(Value::as_f64);
-            }
-            v["snapshot"]["limits"]
-                .as_array()?
-                .iter()
-                .filter(|l| l["window_minutes"] == mins)
-                .filter_map(|l| {
-                    if l["exhausted"] == true {
-                        Some(0.)
-                    } else {
-                        l["used_percent"].as_f64().map(|n| 100. - n)
-                    }
-                })
-                .reduce(f64::min)
+        let p5 = std::env::var("A2_5H_POINTER").ok();
+        let pw = std::env::var("A2_WEEKLY_POINTER").ok();
+        let (a, b) = if p5.is_some() || pw.is_some() {
+            let limit = |mins: i64, ptr: Option<&str>| {
+                if let Some(path) = ptr {
+                    return v.pointer(path).and_then(Value::as_f64);
+                }
+                v["snapshot"]["limits"]
+                    .as_array()?
+                    .iter()
+                    .filter(|l| l["window_minutes"] == mins)
+                    .filter_map(remaining_pct)
+                    .reduce(f64::min)
+            };
+            (limit(300, p5.as_deref()), limit(10080, pw.as_deref()))
+        } else {
+            effective_limits(v)
         };
-        let a = limit(300, "A2_5H_POINTER");
-        let b = limit(10080, "A2_WEEKLY_POINTER");
         QuotaDecision {
             allowed: v["stale"] != true
                 && v["error"].is_null()
                 && [a, b]
                     .iter()
-                    .all(|n| n.is_some_and(|x| (10.0..=100.0).contains(&x))),
+                    .all(|n| n.is_some_and(|x| (MIN_REMAINING_QUOTA_PCT..=100.0).contains(&x))),
             remaining_5h_pct: a,
             remaining_weekly_pct: b,
             retry_after_secs: v["retry_after"].as_u64(),
@@ -67,6 +66,86 @@ impl HttpJsonQuotaProvider {
             )));
         }
         response.json().await.map_err(err)
+    }
+}
+
+fn remaining_pct(limit: &Value) -> Option<f64> {
+    if limit["exhausted"] == true {
+        Some(0.)
+    } else {
+        limit["used_percent"].as_f64().map(|n| 100. - n)
+    }
+}
+
+fn is_gemini_limit(limit: &Value) -> bool {
+    limit["model"]
+        .as_str()
+        .is_some_and(|m| m.to_ascii_lowercase().contains("gemini"))
+        || limit["id"]
+            .as_str()
+            .is_some_and(|id| id.to_ascii_lowercase().starts_with("gemini"))
+}
+
+/// Evaluates 5h and weekly remaining percentages. When a snapshot exposes a
+/// Gemini bucket alongside third-party demo buckets (Antigravity's `3p-*`),
+/// only the Gemini limits (plus any unscoped account-wide limits) are used.
+fn effective_limits(v: &Value) -> (Option<f64>, Option<f64>) {
+    let Some(limits) = v["snapshot"]["limits"].as_array() else {
+        return (None, None);
+    };
+    let mut shared_5h: Option<f64> = None;
+    let mut shared_weekly: Option<f64> = None;
+    let mut gemini_5h: Option<f64> = None;
+    let mut gemini_weekly: Option<f64> = None;
+    let mut other_5h: Option<f64> = None;
+    let mut other_weekly: Option<f64> = None;
+    let merge = |slot: &mut Option<f64>, pct: f64| {
+        *slot = Some(slot.map_or(pct, |cur| cur.min(pct)));
+    };
+    for limit in limits {
+        let Some(pct) = remaining_pct(limit) else {
+            continue;
+        };
+        let is_5h = match limit["window_minutes"].as_i64() {
+            Some(300) => true,
+            Some(10080) => false,
+            _ => continue,
+        };
+        let has_model = limit["model"]
+            .as_str()
+            .is_some_and(|m| !m.trim().is_empty());
+        if is_gemini_limit(limit) {
+            if is_5h {
+                merge(&mut gemini_5h, pct);
+            } else {
+                merge(&mut gemini_weekly, pct);
+            }
+        } else if !has_model {
+            if is_5h {
+                merge(&mut shared_5h, pct);
+            } else {
+                merge(&mut shared_weekly, pct);
+            }
+        } else if is_5h {
+            merge(&mut other_5h, pct);
+        } else {
+            merge(&mut other_weekly, pct);
+        }
+    }
+    let combine = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    };
+    if gemini_5h.is_some() || gemini_weekly.is_some() {
+        (
+            combine(shared_5h, gemini_5h),
+            combine(shared_weekly, gemini_weekly),
+        )
+    } else {
+        (
+            combine(shared_5h, other_5h),
+            combine(shared_weekly, other_weekly),
+        )
     }
 }
 
@@ -325,5 +404,166 @@ mod tests {
         for id in ["shared", "unknown", "disabled", "five"] {
             assert!(resolve_profile(&profiles, id, None).is_err());
         }
+    }
+
+    #[test]
+    fn antigravity_uses_only_gemini_limits_and_ignores_third_party_demo_bucket() {
+        let gemini_ok_3p_exhausted = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {
+                        "id": "gemini-weekly",
+                        "label": "Gemini Models",
+                        "model": "Gemini Models",
+                        "window_minutes": 10080,
+                        "used_percent": 47.95,
+                        "exhausted": null
+                    },
+                    {
+                        "id": "gemini-5h",
+                        "label": "Gemini Models",
+                        "model": "Gemini Models",
+                        "window_minutes": 300,
+                        "used_percent": 15.75,
+                        "exhausted": null
+                    },
+                    {
+                        "id": "3p-weekly",
+                        "label": "Claude and GPT models",
+                        "model": "Claude and GPT models",
+                        "window_minutes": 10080,
+                        "used_percent": 100.0,
+                        "exhausted": true
+                    },
+                    {
+                        "id": "3p-5h",
+                        "label": "Claude and GPT models",
+                        "model": "Claude and GPT models",
+                        "window_minutes": 300,
+                        "used_percent": 0.0,
+                        "exhausted": null
+                    }
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&gemini_ok_3p_exhausted);
+        assert!(d.allowed);
+        assert!((d.remaining_5h_pct.unwrap() - 84.25).abs() < 1e-9);
+        assert!((d.remaining_weekly_pct.unwrap() - 52.05).abs() < 1e-9);
+
+        // Even when the demo 3p bucket still has 100% left, exhausted Gemini must block.
+        let gemini_exhausted_3p_full = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {"id": "gemini-5h", "model": "Gemini Models", "window_minutes": 300, "used_percent": 20.0},
+                    {"id": "gemini-weekly", "model": "Gemini Models", "window_minutes": 10080, "used_percent": 96.0},
+                    {"id": "3p-5h", "model": "Claude and GPT models", "window_minutes": 300, "used_percent": 0.0},
+                    {"id": "3p-weekly", "model": "Claude and GPT models", "window_minutes": 10080, "used_percent": 0.0}
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&gemini_exhausted_3p_full);
+        assert!(!d.allowed);
+        assert_eq!(d.remaining_5h_pct, Some(80.0));
+        assert_eq!(d.remaining_weekly_pct, Some(4.0));
+
+        // When both have quota, report Gemini values rather than the unused 3p bucket.
+        let both_usable = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {"id": "gemini-5h", "model": "Gemini Models", "window_minutes": 300, "used_percent": 20.0},
+                    {"id": "gemini-weekly", "model": "Gemini Models", "window_minutes": 10080, "used_percent": 60.0},
+                    {"id": "3p-5h", "model": "Claude and GPT models", "window_minutes": 300, "used_percent": 0.0},
+                    {"id": "3p-weekly", "model": "Claude and GPT models", "window_minutes": 10080, "used_percent": 0.0}
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&both_usable);
+        assert!(d.allowed);
+        assert_eq!(d.remaining_5h_pct, Some(80.0));
+        assert_eq!(d.remaining_weekly_pct, Some(40.0));
+
+        // Still matches Gemini by ID prefix even if model metadata is omitted.
+        let id_only = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {"id": "gemini-5h", "model": null, "window_minutes": 300, "used_percent": 10.0},
+                    {"id": "gemini-weekly", "model": null, "window_minutes": 10080, "used_percent": 30.0},
+                    {"id": "3p-weekly", "model": "Claude and GPT models", "window_minutes": 10080, "used_percent": 100.0, "exhausted": true}
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&id_only);
+        assert!(d.allowed);
+        assert_eq!(d.remaining_5h_pct, Some(90.0));
+        assert_eq!(d.remaining_weekly_pct, Some(70.0));
+    }
+
+    #[test]
+    fn shared_and_non_gemini_limits_keep_minimum_behavior() {
+        let shared_cap = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {"id": "five_hour", "label": "5-hour", "model": null, "window_minutes": 300, "used_percent": 20.0},
+                    {"id": "seven_day", "label": "7-day", "model": null, "window_minutes": 10080, "used_percent": 96.0},
+                    {"id": "seven_day_sonnet", "label": "Sonnet", "model": "sonnet", "window_minutes": 10080, "used_percent": 10.0}
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&shared_cap);
+        assert!(!d.allowed);
+        assert_eq!(d.remaining_5h_pct, Some(80.0));
+        assert_eq!(d.remaining_weekly_pct, Some(4.0));
+
+        let shared_cap_with_gemini = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {"id": "seven_day", "label": "7-day", "model": null, "window_minutes": 10080, "used_percent": 96.0},
+                    {"id": "gemini-5h", "model": "Gemini Models", "window_minutes": 300, "used_percent": 10.0},
+                    {"id": "gemini-weekly", "model": "Gemini Models", "window_minutes": 10080, "used_percent": 10.0}
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&shared_cap_with_gemini);
+        assert!(!d.allowed);
+        assert_eq!(d.remaining_5h_pct, Some(90.0));
+        assert_eq!(d.remaining_weekly_pct, Some(4.0));
+
+        let claude_unscoped = json!({
+            "error": null,
+            "stale": false,
+            "snapshot": {
+                "limits": [
+                    {"id": "five_hour", "label": "5-hour", "model": null, "window_minutes": 300, "used_percent": 70.0},
+                    {"id": "seven_day", "label": "7-day", "model": null, "window_minutes": 10080, "used_percent": 23.0}
+                ]
+            }
+        });
+        let d = HttpJsonQuotaProvider::decision(&claude_unscoped);
+        assert!(d.allowed);
+        assert_eq!(d.remaining_5h_pct, Some(30.0));
+        assert_eq!(d.remaining_weekly_pct, Some(77.0));
+    }
+
+    #[test]
+    fn stale_and_error_snapshots_remain_blocked() {
+        let base = json!([
+            {"model": "Gemini Models", "window_minutes": 300, "used_percent": 10.0},
+            {"model": "Gemini Models", "window_minutes": 10080, "used_percent": 10.0}
+        ]);
+        assert!(!HttpJsonQuotaProvider::decision(&json!({"stale": true, "error": null, "snapshot": {"limits": base}})).allowed);
+        assert!(!HttpJsonQuotaProvider::decision(&json!({"stale": false, "error": "boom", "snapshot": {"limits": base}})).allowed);
     }
 }

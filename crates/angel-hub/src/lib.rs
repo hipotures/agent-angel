@@ -5,7 +5,7 @@ pub fn quota_ready(decision: &QuotaDecision) -> bool {
     decision.allowed
         && [decision.remaining_5h_pct, decision.remaining_weekly_pct]
             .into_iter()
-            .all(|p| p.is_some_and(|n| (10.0..=100.0).contains(&n)))
+            .all(|p| p.is_some_and(|n| (MIN_REMAINING_QUOTA_PCT..=100.0).contains(&n)))
 }
 
 /// Recheck quota frequently even when a provider reports a distant reset or cache expiry.
@@ -35,8 +35,8 @@ mod tests {
     fn margin() {
         let mut d = QuotaDecision {
             allowed: true,
-            remaining_5h_pct: Some(10.),
-            remaining_weekly_pct: Some(10.),
+            remaining_5h_pct: Some(5.),
+            remaining_weekly_pct: Some(5.),
             retry_after_secs: None,
         };
         assert!(quota_ready(&d));
@@ -45,7 +45,7 @@ mod tests {
         d.retry_after_secs = Some(5);
         assert_eq!(quota_retry_secs(Some(&d)), 5);
         assert_eq!(quota_retry_secs(None), 60);
-        for v in [None, Some(9.), Some(f64::NAN)] {
+        for v in [None, Some(4.), Some(f64::NAN)] {
             d.remaining_weekly_pct = v;
             assert!(!quota_ready(&d));
         }

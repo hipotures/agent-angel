@@ -74,6 +74,8 @@ pub trait HealthProbe: Send + Sync {
     fn name(&self) -> &str;
     async fn check(&self, ctx: &ProbeContext<'_>) -> Result<ProbeReport>;
 }
+pub const MIN_REMAINING_QUOTA_PCT: f64 = 5.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct QuotaDecision {
     pub allowed: bool,

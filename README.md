@@ -385,7 +385,7 @@ podman pull ghcr.io/hipotures/agent-angel-hub:latest
   URL in HomeStack and keep the literal `{id}` placeholder. The Hub reads
   `snapshot.limits` for the 300-minute and 10,080-minute windows. Set
   `A2_5H_POINTER` and `A2_WEEKLY_POINTER` to override the JSON Pointer paths
-  for the remaining percentages. Each window must have at least 10% remaining.
+  for the remaining percentages. Each window must have at least 5% remaining.
   A missing source, an error or a stale snapshot keeps the wake in the queue.
   The Hub rechecks waiting quota within 60 seconds, honoring shorter provider
   retry hints. Wake delivery resumes when a fresh response confirms enough quota.
