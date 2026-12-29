@@ -681,10 +681,56 @@ async function changeWake(wake,action,body) {
   } catch(error) {setText($('#message'),error.message || 'Wake operation failed');}
   finally {wakePending=false;}
 }
+function forceWakePrompt(wake) {
+  const raw=(wake.last_error || '').trim();
+  const reason=wakeError(wake).trim();
+  if (raw==='ACK_TIMEOUT') {
+    return {
+      title:'Retry wake now?',
+      body:'The previous wake attempt timed out waiting for an acknowledgment. This queues one new delivery attempt immediately and does not bypass node composer or safety checks.',
+      confirm:'Retry wake',cancel:'Cancel',danger:false
+    };
+  }
+  const quota=reason.match(/^Quota unavailable · remaining 5h: ([^,]+), weekly: ([^·]+) · required: (\d+(?:\.\d+)?)%/);
+  if (quota) {
+    const parsePct=value=>value.trim().endsWith('%')?Number.parseFloat(value):NaN;
+    const five=parsePct(quota[1]), weekly=parsePct(quota[2]), required=Number.parseFloat(quota[3]);
+    if ((Number.isFinite(five) && five<required) || (Number.isFinite(weekly) && weekly<required)) {
+      return {
+        title:'Force wake despite low quota?',
+        body:'The account is below the required '+quota[3]+'% remaining quota threshold. The agent may hit its limit during the next turn. This bypasses the quota check for one delivery attempt only; node composer and safety checks still apply. '+reason,
+        confirm:'Force wake',cancel:'Cancel',danger:true
+      };
+    }
+    return {
+      title:'Force wake without verified quota?',
+      body:'The Hub could not verify the account quota. This bypasses the quota check for one delivery attempt only; node composer and safety checks still apply. '+reason,
+      confirm:'Force wake',cancel:'Cancel',danger:true
+    };
+  }
+  if (/quota|recheck in \d+s$/i.test(raw)) {
+    return {
+      title:'Force wake without verified quota?',
+      body:'The Hub could not verify the account quota. This bypasses the quota check for one delivery attempt only; node composer and safety checks still apply.'+(reason?' '+reason:''),
+      confirm:'Force wake',cancel:'Cancel',danger:true
+    };
+  }
+  if (reason) {
+    return {
+      title:'Retry wake now?',
+      body:'The last wake error was not a low-quota block. This queues one delivery attempt immediately (bypassing the quota check if needed); node composer and safety checks still apply. Last error: '+reason,
+      confirm:'Retry wake',cancel:'Cancel',danger:false
+    };
+  }
+  return {
+    title:'Queue wake now?',
+    body:'This wake has not reported a quota error yet. This queues one delivery attempt immediately (bypassing the quota check if needed); node composer and safety checks still apply.',
+    confirm:'Force wake',cancel:'Cancel',danger:false
+  };
+}
 async function forceWake(wake) {
   if (wakePending || wake.state!=='WAITING_QUOTA') return;
-  if (await confirmDialog({title:'Force wake despite quota?',body:'Warning: the account is near its usage limit or its quota could not be verified. The agent may exhaust its limit during the next turn. This bypasses the 5% remaining quota requirement for one delivery attempt.'+(wake.last_error?' '+wakeError(wake):''),
-      confirm:'Force wake',cancel:'Cancel',danger:true})) await changeWake(wake,'force',{});
+  if (await confirmDialog(forceWakePrompt(wake))) await changeWake(wake,'force',{});
 }
 async function dismissWake(wake) {
   if (wakePending || wake.state==='ACKED') return;
