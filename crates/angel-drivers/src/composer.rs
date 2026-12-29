@@ -70,7 +70,7 @@ pub(crate) fn inspect(agent: AgentType, panel: &str) -> ComposerState {
     let rows: Vec<_> = panel.lines().map(Row::parse).collect();
     match agent {
         AgentType::Codex => {
-            // The input area is a colored block, with the live › marker on
+            // The input area is a colored block, with the live › (or ») marker on
             // its first text row. The faint suggestion is not user input.
             let Some(end) = rows.iter().rposition(|r| r.background) else {
                 return ComposerState::Occupied("codex: no styled input block");
@@ -80,13 +80,20 @@ pub(crate) fn inspect(agent: AgentType, panel: &str) -> ComposerState {
                 .rposition(|r| !r.background)
                 .map_or(0, |i| i + 1);
             let body = &rows[start..=end];
-            let Some(index) = body.iter().position(|r| r.text.trim_start().starts_with('›')) else {
+            let Some((index, marker)) = body.iter().enumerate().find_map(|(i, r)| {
+                r.text
+                    .trim_start()
+                    .chars()
+                    .next()
+                    .filter(|ch| matches!(ch, '›' | '»'))
+                    .map(|ch| (i, ch))
+            }) else {
                 return ComposerState::Occupied("codex: prompt marker missing");
             };
             if !body[..index].iter().all(|r| r.text.trim().is_empty()) {
                 return ComposerState::Occupied("codex: text above prompt marker");
             }
-            if !body[index].empty_after('›') {
+            if !body[index].empty_after(marker) {
                 return ComposerState::Occupied("codex: non-empty input line");
             }
             if !body[index + 1..].iter().all(|r| r.text.trim().is_empty()) {
@@ -190,19 +197,22 @@ mod tests {
 
     #[test]
     fn codex_placeholder_and_draft() {
-        let prefix = "\x1b[0m\x1b[48;2;65;69;76m› ";
         let blank = "\x1b[0m\x1b[48;2;65;69;76m   \x1b[0m";
         let footer = "  GPT-6 medium · ~/DEV";
-        for (input, expected) in [
-            ("\x1b[2mAsk Codex to do anything\x1b[0m", Typing::Idle),
-            ("Ask Codex to do anything", Typing::Active),
-            ("unfinished message", Typing::Active),
-        ] {
-            let panel = format!("old output\n{prefix}{input}\n{blank}\n{footer}");
-            assert_eq!(typing(AgentType::Codex, &panel), expected);
+        for marker in ['›', '»'] {
+            let prefix = format!("\x1b[0m\x1b[48;2;65;69;76m{marker} ");
+            for (input, expected) in [
+                ("\x1b[2mAsk Codex to do anything\x1b[0m", Typing::Idle),
+                ("Ask Codex to do anything", Typing::Active),
+                ("unfinished message", Typing::Active),
+            ] {
+                let panel = format!("old output\n{prefix}{input}\n{blank}\n{footer}");
+                assert_eq!(typing(AgentType::Codex, &panel), expected);
+            }
+            let multiline =
+                format!("{prefix}\n\x1b[48;2;65;69;76m   second line\n{blank}\n{footer}");
+            assert_eq!(typing(AgentType::Codex, &multiline), Typing::Active);
         }
-        let multiline = format!("{prefix}\n\x1b[48;2;65;69;76m   second line\n{blank}\n{footer}");
-        assert_eq!(typing(AgentType::Codex, &multiline), Typing::Active);
         assert_eq!(typing(AgentType::Codex, "old output"), Typing::Active);
     }
 
