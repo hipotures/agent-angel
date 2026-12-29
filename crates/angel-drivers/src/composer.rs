@@ -1,7 +1,7 @@
 //! Recognize empty input areas in Herdr's styled visible terminal snapshot.
 //! Unrecognized layouts are treated as occupied, since silence alone cannot
 //! distinguish an idle agent from an unfinished user message.
-use angel_core::{AgentType, Typing};
+use angel_core::AgentType;
 
 #[derive(Default)]
 struct Row {
@@ -51,26 +51,48 @@ impl Row {
     }
 }
 
-pub(crate) fn typing(agent: AgentType, panel: &str) -> Typing {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposerState {
+    Empty,
+    Occupied(&'static str),
+}
+
+impl std::fmt::Display for ComposerState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("empty"),
+            Self::Occupied(reason) => f.write_str(reason),
+        }
+    }
+}
+
+pub(crate) fn inspect(agent: AgentType, panel: &str) -> ComposerState {
     let rows: Vec<_> = panel.lines().map(Row::parse).collect();
-    let empty = match agent {
+    match agent {
         AgentType::Codex => {
             // The input area is a colored block, with the live › marker on
             // its first text row. The faint suggestion is not user input.
-            rows.iter().rposition(|r| r.background).is_some_and(|end| {
-                let start = rows[..end]
-                    .iter()
-                    .rposition(|r| !r.background)
-                    .map_or(0, |i| i + 1);
-                let body = &rows[start..=end];
-                body.iter()
-                    .position(|r| r.text.trim_start().starts_with('›'))
-                    .is_some_and(|index| {
-                        body[..index].iter().all(|r| r.text.trim().is_empty())
-                            && body[index].empty_after('›')
-                            && body[index + 1..].iter().all(|r| r.text.trim().is_empty())
-                    })
-            })
+            let Some(end) = rows.iter().rposition(|r| r.background) else {
+                return ComposerState::Occupied("codex: no styled input block");
+            };
+            let start = rows[..end]
+                .iter()
+                .rposition(|r| !r.background)
+                .map_or(0, |i| i + 1);
+            let body = &rows[start..=end];
+            let Some(index) = body.iter().position(|r| r.text.trim_start().starts_with('›')) else {
+                return ComposerState::Occupied("codex: prompt marker missing");
+            };
+            if !body[..index].iter().all(|r| r.text.trim().is_empty()) {
+                return ComposerState::Occupied("codex: text above prompt marker");
+            }
+            if !body[index].empty_after('›') {
+                return ComposerState::Occupied("codex: non-empty input line");
+            }
+            if !body[index + 1..].iter().all(|r| r.text.trim().is_empty()) {
+                return ComposerState::Occupied("codex: multiline draft");
+            }
+            ComposerState::Empty
         }
         AgentType::ClaudeCode | AgentType::Antigravity => {
             let marker = if agent == AgentType::ClaudeCode {
@@ -80,71 +102,91 @@ pub(crate) fn typing(agent: AgentType, panel: &str) -> Typing {
             };
             // Claude and agy use a prompt between horizontal rules. A draft
             // can span several rows, including a blank first line.
-            rows.iter().rposition(Row::rule).is_some_and(|mut end| {
-                // Antigravity can display a Swarm status row below the
-                // composer, with its own closing rule.
-                if agent == AgentType::Antigravity
-                    && end >= 2
-                    && rows[end - 2].rule()
-                    && rows[end - 1].text.trim_start().starts_with("● Swarm(")
-                    && rows[end - 1]
-                        .text
-                        .trim_end()
-                        .ends_with("alt+s board · alt+x dismiss")
-                {
-                    end -= 2;
-                }
-                rows[..end]
-                    .iter()
-                    .rposition(Row::rule)
-                    .is_some_and(|start| {
-                        let body = &rows[start + 1..end];
-                        body.first().is_some_and(|r| {
-                            r.text.trim_start().starts_with(marker) && r.empty_after(marker)
-                        }) && body[1..].iter().all(|r| r.text.trim().is_empty())
-                    })
-            })
+            let Some(mut end) = rows.iter().rposition(Row::rule) else {
+                return ComposerState::Occupied("rule-box: closing rule missing");
+            };
+            // Antigravity can display a Swarm status row below the
+            // composer, with its own closing rule.
+            if agent == AgentType::Antigravity
+                && end >= 2
+                && rows[end - 2].rule()
+                && rows[end - 1].text.trim_start().starts_with("● Swarm(")
+                && rows[end - 1]
+                    .text
+                    .trim_end()
+                    .ends_with("alt+s board · alt+x dismiss")
+            {
+                end -= 2;
+            }
+            let Some(start) = rows[..end].iter().rposition(Row::rule) else {
+                return ComposerState::Occupied("rule-box: opening rule missing");
+            };
+            let body = &rows[start + 1..end];
+            let Some(first) = body.first() else {
+                return ComposerState::Occupied("rule-box: empty prompt block");
+            };
+            if !first.text.trim_start().starts_with(marker) {
+                return ComposerState::Occupied("rule-box: prompt marker missing");
+            }
+            if !first.empty_after(marker) {
+                return ComposerState::Occupied("rule-box: non-empty input line");
+            }
+            if !body[1..].iter().all(|r| r.text.trim().is_empty()) {
+                return ComposerState::Occupied("rule-box: multiline draft");
+            }
+            ComposerState::Empty
         }
         AgentType::Gemini => {
             // Gemini's prompt is a bordered input box. Check every interior
             // line; the last box must contain the prompt marker.
-            rows.iter()
-                .rposition(|r| {
-                    r.text.trim_start().starts_with('╰') || r.text.trim_start().starts_with('└')
-                })
-                .is_some_and(|end| {
-                    rows[..end]
+            let Some(end) = rows.iter().rposition(|r| {
+                r.text.trim_start().starts_with('╰') || r.text.trim_start().starts_with('└')
+            }) else {
+                return ComposerState::Occupied("gemini: closing border missing");
+            };
+            let Some(start) = rows[..end].iter().rposition(|r| {
+                r.text.trim_start().starts_with('╭') || r.text.trim_start().starts_with('┌')
+            }) else {
+                return ComposerState::Occupied("gemini: opening border missing");
+            };
+            let body = &rows[start + 1..end];
+            let Some(first) = body.first() else {
+                return ComposerState::Occupied("gemini: empty prompt block");
+            };
+            let text = first.text.trim().trim_matches('│').trim();
+            let first_empty = text == ">"
+                || (text == "> Type your message or @path/to/file"
+                    && first
+                        .cells
                         .iter()
-                        .rposition(|r| {
-                            r.text.trim_start().starts_with('╭')
-                                || r.text.trim_start().starts_with('┌')
-                        })
-                        .is_some_and(|start| {
-                            let body = &rows[start + 1..end];
-                            body.first().is_some_and(|r| {
-                                let text = r.text.trim().trim_matches('│').trim();
-                                text == ">"
-                                    || (text == "> Type your message or @path/to/file"
-                                        && r.cells
-                                            .iter()
-                                            .skip_while(|(ch, _)| *ch != '>')
-                                            .skip(1)
-                                            .all(|(ch, dim)| {
-                                                ch.is_whitespace() || *ch == '│' || *dim
-                                            }))
-                            }) && body[1..]
-                                .iter()
-                                .all(|r| r.text.trim().trim_matches('│').trim().is_empty())
-                        })
-                })
+                        .skip_while(|(ch, _)| *ch != '>')
+                        .skip(1)
+                        .all(|(ch, dim)| ch.is_whitespace() || *ch == '│' || *dim));
+            if !first_empty {
+                return ComposerState::Occupied("gemini: prompt not empty or unrecognized");
+            }
+            if !body[1..]
+                .iter()
+                .all(|r| r.text.trim().trim_matches('│').trim().is_empty())
+            {
+                return ComposerState::Occupied("gemini: multiline draft");
+            }
+            ComposerState::Empty
         }
-    };
-    if empty { Typing::Idle } else { Typing::Active }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use angel_core::Typing;
+
+    fn typing(agent: AgentType, panel: &str) -> Typing {
+        match inspect(agent, panel) {
+            ComposerState::Empty => Typing::Idle,
+            ComposerState::Occupied(_) => Typing::Active,
+        }
+    }
 
     #[test]
     fn codex_placeholder_and_draft() {
@@ -203,6 +245,22 @@ mod tests {
         assert_eq!(
             typing(AgentType::Antigravity, &unknown_footer),
             Typing::Active
+        );
+        assert_eq!(
+            inspect(AgentType::Antigravity, &unknown_footer),
+            ComposerState::Occupied("rule-box: prompt marker missing")
+        );
+        assert_eq!(
+            inspect(AgentType::Antigravity, &panel(" draft")),
+            ComposerState::Occupied("rule-box: non-empty input line")
+        );
+        assert_eq!(
+            inspect(AgentType::Codex, "old output"),
+            ComposerState::Occupied("codex: no styled input block")
+        );
+        assert_eq!(
+            inspect(AgentType::Gemini, "old output"),
+            ComposerState::Occupied("gemini: closing border missing")
         );
     }
 }

@@ -440,3 +440,87 @@ esac
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn herdr_timeout_reports_defer_reason() {
+    if let Some(case) = std::env::var_os("A2_TIMEOUT_DIAG_CASE") {
+        let case = case.to_str().unwrap().to_owned();
+        let err = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let c = ConsoleRef {
+                    driver: "herdr".into(),
+                    target: "test-pane".into(),
+                    pane_id: None,
+                    agent: AgentType::Antigravity,
+                    account_id: "test".into(),
+                };
+                Terminal::new("herdr")
+                    .unwrap()
+                    .guarded_within(&c, "wake message", Duration::from_secs(3))
+                    .await
+                    .unwrap_err()
+                    .to_string()
+            });
+        match case.as_str() {
+            "scrolled" => {
+                assert!(err.contains("offset_from_bottom=7"), "{err}");
+                assert!(err.contains("composer=empty"), "{err}");
+            }
+            "bad-composer" => {
+                assert!(err.contains("turn=Working"), "{err}");
+                assert!(err.contains("composer=rule-box: closing rule missing"), "{err}");
+            }
+            other => panic!("unexpected case {other}"),
+        }
+        return;
+    }
+    let dir = std::env::temp_dir().join(RunId::random().to_string());
+    fs::create_dir(&dir).unwrap();
+    let script = dir.join("herdr");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+case "$1 $2" in
+  'pane read')
+    if [ "$A2_TIMEOUT_DIAG_CASE" = "scrolled" ]; then
+      printf '──────────\n>\n──────────\n? for shortcuts\n'
+    else
+      printf 'unrecognized detached layout\n'
+    fi;;
+  'pane get')
+    if [ "$A2_TIMEOUT_DIAG_CASE" = "scrolled" ]; then
+      printf '{"result":{"pane":{"is_typing":false,"offset_from_bottom":7}}}\n'
+    else
+      printf '{"result":{"pane":{"is_typing":false,"offset_from_bottom":0}}}\n'
+    fi;;
+  'agent get')
+    if [ "$A2_TIMEOUT_DIAG_CASE" = "scrolled" ]; then
+      printf '{"result":{"agent":{"agent":"agy","agent_status":"idle"}}}\n'
+    else
+      printf '{"result":{"agent":{"agent":"agy","agent_status":"working"}}}\n'
+    fi;;
+  *) exit 1;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(dir.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    for case in ["scrolled", "bad-composer"] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "herdr_timeout_reports_defer_reason"])
+            .env("PATH", &path)
+            .env("A2_TIMEOUT_DIAG_CASE", case)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "case {case}: {output:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

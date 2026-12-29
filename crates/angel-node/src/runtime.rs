@@ -345,7 +345,9 @@ impl Node {
             let n = self.clone();
             tokio::spawn(async move {
                 let _g = n.console.lock().await;
-                if let Err(e) = send(&c, Agent(c.agent).reset_command()).await {
+                if let Err(e) =
+                    send(&c, Agent(c.agent).reset_command(), Duration::from_secs(120)).await
+                {
                     eprintln!("reset {id}: {e}")
                 }
             });
@@ -516,9 +518,16 @@ impl Node {
                 let _g = tokio::time::timeout(Duration::from_secs(15), self.console.lock()).await?;
                 let c = r.spec.console.context("console missing")?;
                 atomic(&dir(id).join("wake"), &to_vec(wake_id)?)?;
+                // Give guarded_within a small grace window to return its own
+                // diagnostic timeout error before the outer safety timeout fires,
+                // staying under the Hub's 120s WAKING lease (15s + 95s + 5s = 115s).
                 tokio::time::timeout(
-                    Duration::from_secs(95),
-                    send(&c, &Agent(c.agent).format_wakeup(context)),
+                    angel_drivers::DELIVERY_TIMEOUT + Duration::from_secs(5),
+                    send(
+                        &c,
+                        &Agent(c.agent).format_wakeup(context),
+                        angel_drivers::DELIVERY_TIMEOUT,
+                    ),
                 )
                 .await??;
             }
@@ -527,8 +536,10 @@ impl Node {
         Ok(())
     }
 }
-async fn send(c: &ConsoleRef, text: &str) -> Result<()> {
-    Ok(Terminal::new(&c.driver)?.guarded(c, text).await?)
+async fn send(c: &ConsoleRef, text: &str, timeout: Duration) -> Result<()> {
+    Ok(Terminal::new(&c.driver)?
+        .guarded_within(c, text, timeout)
+        .await?)
 }
 fn scope(id: RunId) -> String {
     format!("a2-run-{id}.scope")

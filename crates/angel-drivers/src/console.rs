@@ -1,4 +1,4 @@
-use super::{Delivery, delivery, err};
+use super::{DELIVERY_TIMEOUT, Delivery, composer::ComposerState, delivery_within, err};
 use angel_core::*;
 use serde_json::Value;
 use std::{
@@ -377,65 +377,179 @@ impl Terminal {
             call("tmux", &["capture-pane", "-p", "-t", &c.target]).await
         }
     }
-    async fn herdr_typing(&self, c: &ConsoleRef, panel: &str) -> Result<Typing> {
+    async fn herdr_typing_detail(&self, c: &ConsoleRef, panel: &str) -> Result<TypingProbe> {
         let v: Value = serde_json::from_str(&call("herdr", &["pane", "get", &c.target]).await?)
             .map_err(err)?;
-        if field(&v, "is_typing").and_then(Value::as_bool) == Some(true)
-            || field(&v, "offset_from_bottom")
-                .and_then(Value::as_u64)
-                .is_some_and(|offset| offset > 0)
-        {
-            return Ok(Typing::Active);
-        }
+        let is_typing = field(&v, "is_typing").and_then(Value::as_bool);
+        let offset_from_bottom = field(&v, "offset_from_bottom").and_then(Value::as_u64);
         // Herdr 0.9.5 exposes lifecycle state, but no typing field. An idle
-        // agent can still have an unsent draft. Inspect its actual composer.
-        Ok(super::composer::typing(c.agent, panel))
+        // agent can still have an unsent draft. Always inspect the composer so
+        // timeout diagnostics show both Herdr flags and composer state.
+        let composer = super::composer::inspect(c.agent, panel);
+        let typing = if is_typing == Some(true)
+            || offset_from_bottom.is_some_and(|offset| offset > 0)
+            || matches!(composer, ComposerState::Occupied(_))
+        {
+            Typing::Active
+        } else {
+            Typing::Idle
+        };
+        Ok(TypingProbe {
+            typing,
+            is_typing,
+            offset_from_bottom,
+            composer: Some(composer),
+        })
+    }
+
+    async fn herdr_typing(&self, c: &ConsoleRef, panel: &str) -> Result<Typing> {
+        Ok(self.herdr_typing_detail(c, panel).await?.typing)
     }
 
     pub async fn guarded(&self, c: &ConsoleRef, text: &str) -> Result<()> {
+        self.guarded_within(c, text, DELIVERY_TIMEOUT).await
+    }
+
+    pub async fn guarded_within(&self, c: &ConsoleRef, text: &str, timeout: Duration) -> Result<()> {
         if text.chars().any(char::is_control) {
             return Err(Error::Invalid("control character in prompt"));
         }
         let bound = c;
-        let resolved = self.resolve_pane(bound).await?;
-        let c = &resolved;
         let start = Instant::now();
+        let remaining = || timeout.saturating_sub(start.elapsed());
+        let timeout_err = |detail: &str| {
+            Error::Driver(format!(
+                "console timeout after {}s ({detail})",
+                start.elapsed().as_secs()
+            ))
+        };
+        let resolved = match tokio::time::timeout(remaining(), self.resolve_pane(bound)).await {
+            Ok(Ok(resolved)) => resolved,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(timeout_err("pane resolution timed out")),
+        };
+        let c = &resolved;
         let mut last = start;
-        let mut previous = self.read(c).await?;
-        loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let panel = self.read(c).await?;
-            if previous != panel {
-                last = Instant::now();
-                previous = panel
+        let mut previous = match tokio::time::timeout(remaining(), self.read(c)).await {
+            Ok(Ok(panel)) => panel,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(timeout_err("initial pane read timed out")),
+        };
+        let mut last_wait = String::from("no poll completed");
+        let mut last_logged: Option<String> = None;
+        let mut record_wait = |why: String, detail: String| {
+            if last_logged.as_deref() != Some(why.as_str()) {
+                eprintln!("wake {}: deferring ({detail})", c.target);
+                last_logged = Some(why);
             }
-            let typing = if self.0 {
-                self.herdr_typing(c, &previous).await?
-            } else {
-                Typing::Unsupported
+            last_wait = detail;
+        };
+        loop {
+            let left = remaining();
+            if left.is_zero() {
+                return Err(timeout_err(&last_wait));
+            }
+            tokio::time::sleep(left.min(Duration::from_secs(1))).await;
+            let left = remaining();
+            if left.is_zero() {
+                return Err(timeout_err(&last_wait));
+            }
+            let poll = tokio::time::timeout(left, async {
+                let panel = self.read(c).await?;
+                let changed = previous != panel;
+                let probe = if self.0 {
+                    let snapshot = if changed { &panel } else { &previous };
+                    self.herdr_typing_detail(c, snapshot).await?
+                } else {
+                    TypingProbe::unsupported()
+                };
+                let turn = self.turn(c).await?;
+                Ok::<_, Error>((panel, changed, probe, turn))
+            })
+            .await;
+            let (panel, changed, probe, turn) = match poll {
+                Ok(Ok(result)) => result,
+                Ok(Err(e)) => return Err(e),
+                Err(_) => {
+                    return Err(timeout_err(&format!("poll timed out; last: {last_wait}")));
+                }
             };
-            let typing = if self.0 && last.elapsed() < Duration::from_secs(2) {
+            if changed {
+                last = Instant::now();
+                previous = panel;
+            }
+            let quiet = last.elapsed();
+            let elapsed = start.elapsed();
+            let screen_settling = self.0 && quiet < Duration::from_secs(2);
+            let typing = if screen_settling {
                 Typing::Active
             } else {
-                typing
+                probe.typing
             };
-            match delivery(self.turn(c).await?, typing, last.elapsed(), start.elapsed()) {
-                Delivery::TimedOut => return Err(Error::Invalid("console timeout")),
-                Delivery::Defer => continue,
+            match delivery_within(turn, typing, quiet, elapsed, timeout) {
+                Delivery::TimedOut => {
+                    let (why, detail) =
+                        wait_summary(turn, typing, &probe, quiet, elapsed, screen_settling, None);
+                    record_wait(why, detail);
+                    return Err(timeout_err(&last_wait));
+                }
+                Delivery::Defer => {
+                    let (why, detail) =
+                        wait_summary(turn, typing, &probe, quiet, elapsed, screen_settling, None);
+                    record_wait(why, detail);
+                    continue;
+                }
                 Delivery::Send => {
                     if !self.is_alive(c).await? {
                         return Err(Error::Invalid("agent not alive"));
                     }
                     if self.0 {
                         // Check the composer again after checking process identity.
-                        let current = self.read(c).await?;
-                        if current != previous
-                            || self.herdr_typing(c, &current).await? != Typing::Idle
-                            || matches!(self.turn(c).await?, Turn::Working | Turn::Blocked)
-                            || self.read(c).await? != current
-                        {
+                        let left = remaining();
+                        if left.is_zero() {
+                            return Err(timeout_err(&last_wait));
+                        }
+                        let recheck = tokio::time::timeout(left, async {
+                            let current = self.read(c).await?;
+                            let recheck_probe = self.herdr_typing_detail(c, &current).await?;
+                            let recheck_turn = self.turn(c).await?;
+                            let after = self.read(c).await?;
+                            Ok::<_, Error>((current, recheck_probe, recheck_turn, after))
+                        })
+                        .await;
+                        let (current, recheck_probe, recheck_turn, after) = match recheck {
+                            Ok(Ok(result)) => result,
+                            Ok(Err(e)) => return Err(e),
+                            Err(_) => {
+                                return Err(timeout_err(&format!(
+                                    "recheck timed out; last: {last_wait}"
+                                )));
+                            }
+                        };
+                        let bounce = if current != previous {
+                            Some("recheck_screen_changed")
+                        } else if recheck_probe.typing != Typing::Idle {
+                            Some("recheck_typing")
+                        } else if matches!(recheck_turn, Turn::Working | Turn::Blocked) {
+                            Some("recheck_turn")
+                        } else if after != current {
+                            Some("recheck_screen_changed_before_send")
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = bounce {
                             last = Instant::now();
                             previous = current;
+                            let (why, detail) = wait_summary(
+                                recheck_turn,
+                                recheck_probe.typing,
+                                &recheck_probe,
+                                last.elapsed(),
+                                start.elapsed(),
+                                true,
+                                Some(reason),
+                            );
+                            record_wait(why, detail);
                             continue;
                         }
                     }
@@ -447,6 +561,78 @@ impl Terminal {
             }
         }
     }
+}
+
+struct TypingProbe {
+    typing: Typing,
+    is_typing: Option<bool>,
+    offset_from_bottom: Option<u64>,
+    composer: Option<ComposerState>,
+}
+
+impl TypingProbe {
+    fn unsupported() -> Self {
+        Self {
+            typing: Typing::Unsupported,
+            is_typing: None,
+            offset_from_bottom: None,
+            composer: None,
+        }
+    }
+}
+
+fn wait_summary(
+    turn: Turn,
+    typing: Typing,
+    probe: &TypingProbe,
+    quiet: Duration,
+    elapsed: Duration,
+    screen_settling: bool,
+    extra: Option<&str>,
+) -> (String, String) {
+    let mut reasons = Vec::new();
+    if let Some(extra) = extra {
+        reasons.push(extra.to_owned());
+    }
+    if matches!(turn, Turn::Working | Turn::Blocked) {
+        reasons.push(format!("turn={turn:?}"));
+    }
+    if screen_settling {
+        reasons.push("screen_changed".to_owned());
+    }
+    if probe.is_typing == Some(true) {
+        reasons.push("is_typing=true".to_owned());
+    }
+    if let Some(offset) = probe.offset_from_bottom.filter(|&offset| offset > 0) {
+        reasons.push(format!("offset_from_bottom={offset}"));
+    }
+    if let Some(ComposerState::Occupied(detail)) = probe.composer {
+        reasons.push(format!("composer={detail}"));
+    }
+    if (turn == Turn::Unsupported || typing == Typing::Unsupported)
+        && quiet.min(elapsed) < Duration::from_secs(5)
+    {
+        reasons.push("quiet<5s".to_owned());
+    }
+    let why = if reasons.is_empty() {
+        "waiting".to_owned()
+    } else {
+        reasons.join(", ")
+    };
+    let mut state = format!(
+        "turn={turn:?}, typing={typing:?}, quiet={}s",
+        quiet.as_secs()
+    );
+    if let Some(is_typing) = probe.is_typing {
+        state.push_str(&format!(", is_typing={is_typing}"));
+    }
+    if let Some(offset) = probe.offset_from_bottom {
+        state.push_str(&format!(", offset_from_bottom={offset}"));
+    }
+    if let Some(composer) = probe.composer {
+        state.push_str(&format!(", composer={composer}"));
+    }
+    (why.clone(), format!("{why}; {state}"))
 }
 #[async_trait::async_trait]
 impl ConsoleDriver for Terminal {

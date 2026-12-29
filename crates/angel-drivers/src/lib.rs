@@ -10,8 +10,22 @@ pub enum Delivery {
     TimedOut,
 }
 
+/// Default deadline for guarded wake delivery, leaving room for the node's
+/// console lock (15s) and grace period (5s) inside the Hub's 120s WAKING lease.
+pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(95);
+
 pub fn delivery(turn: Turn, typing: Typing, quiet: Duration, elapsed: Duration) -> Delivery {
-    if elapsed >= Duration::from_secs(120) {
+    delivery_within(turn, typing, quiet, elapsed, DELIVERY_TIMEOUT)
+}
+
+pub fn delivery_within(
+    turn: Turn,
+    typing: Typing,
+    quiet: Duration,
+    elapsed: Duration,
+    timeout: Duration,
+) -> Delivery {
+    if elapsed >= timeout {
         return Delivery::TimedOut;
     }
     if typing == Typing::Active || matches!(turn, Turn::Blocked | Turn::Working) {
@@ -37,7 +51,18 @@ mod tests {
         assert_eq!(check(Turn::Idle, Typing::Idle, 1), Send);
         assert_eq!(check(Turn::Unsupported, Typing::Unsupported, 4), Defer);
         assert_eq!(check(Turn::Unsupported, Typing::Unsupported, 5), Send);
-        assert_eq!(check(Turn::Working, Typing::Idle, 120), TimedOut);
+        assert_eq!(check(Turn::Working, Typing::Idle, 94), Defer);
+        assert_eq!(check(Turn::Working, Typing::Idle, 95), TimedOut);
+        assert_eq!(
+            delivery_within(
+                Turn::Working,
+                Typing::Idle,
+                Duration::from_secs(3),
+                Duration::from_secs(3),
+                Duration::from_secs(3),
+            ),
+            TimedOut
+        );
     }
 }
 mod quota;
