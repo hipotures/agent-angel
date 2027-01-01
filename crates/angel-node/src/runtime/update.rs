@@ -52,6 +52,7 @@ pub fn prepare(wait: bool) -> Result<Handover> {
             // Validate the persisted queue with the incoming binary before
             // allowing it to replace a working daemon.
             let pending: Vec<(u64, RunId)> = serde_json::from_value(value["queued"].take())?;
+            queues::check_plan()?;
             if !pending.is_empty() {
                 let config = config()?;
                 for &(order, id) in &pending {
@@ -103,8 +104,9 @@ pub(super) async fn handle(n: &Node, line: &str, reader: &mut BufReader<UnixStre
                     .launches
                     .lock()
                     .await
+                    .pending
                     .iter()
-                    .map(|(order, rec)| (*order, rec.spec.id))
+                    .map(|rec| (rec.order, rec.spec.id))
                     .collect();
                 let reply = json!({"install":"ready","queued":queued});
                 output.write_all(format!("{reply}\n").as_bytes()).await?;

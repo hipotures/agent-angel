@@ -19,6 +19,7 @@ use tokio::{
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 mod memo;
+mod queues;
 mod telemetry;
 pub mod update;
 pub const DEFAULT: &str = include_str!("node.toml");
@@ -51,6 +52,8 @@ pub struct Config {
     pub metrics_url: Option<String>,
     #[serde(default)]
     pub memo_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub share_queue_logs: bool,
     pub profiles: BTreeMap<String, SandboxPolicy>,
 }
 pub fn home() -> PathBuf {
@@ -138,7 +141,12 @@ impl Record {
     fn path(&self) -> &Path {
         &self.spec.session.session_dir
     }
-    fn stage_transition(&mut self, event: RunEvent, exit_code: Option<i32>) -> Result<()> {
+    fn stage_transition(
+        &mut self,
+        event: RunEvent,
+        exit_code: Option<i32>,
+        stop_reason: Option<String>,
+    ) -> Result<()> {
         ensure!(self.pending_transition.is_none(), "unpublished transition");
         self.status = self.status.apply(event)?;
         self.pending_transition = Some(Event {
@@ -149,12 +157,13 @@ impl Record {
                 run_id: self.spec.id,
                 event,
                 exit_code,
+                stop_reason,
             },
         });
         Ok(())
     }
     fn transition(&mut self, n: &Node, event: RunEvent, exit_code: Option<i32>) -> Result<()> {
-        self.stage_transition(event, exit_code)?;
+        self.stage_transition(event, exit_code, None)?;
         self.publish(n)
     }
     fn publish(&mut self, n: &Node) -> Result<()> {
@@ -202,16 +211,9 @@ fn memo_metadata(path: &Path) -> Result<(String, String)> {
     Ok((title, format!("{:x}", Sha256::digest(text.as_bytes()))))
 }
 
-type Pending = BTreeMap<u64, Record>;
-type Active = BTreeMap<PathBuf, Option<String>>;
-fn next_ready(pending: &Pending, active: &Active) -> Option<u64> {
-    pending
-        .iter()
-        .find(|(_, r)| !active.values().any(|q| q == &r.spec.queue))
-        .map(|(k, _)| *k)
-}
+type Active = BTreeMap<PathBuf, (RunId, Option<String>)>;
 struct Node {
-    launches: tokio::sync::Mutex<Pending>,
+    launches: tokio::sync::Mutex<queues::Scheduler>,
     dispatch_gate: tokio::sync::RwLock<()>,
     operations: Arc<tokio::sync::RwLock<()>>,
     ready: tokio::sync::Notify,
@@ -251,7 +253,7 @@ impl Node {
         Ok(())
     }
     async fn launch(self: &Arc<Self>, mut s: RunSpec) -> Result<RunId> {
-        let mut pending = self.launches.lock().await;
+        let mut scheduler = self.launches.lock().await;
         s.validate()?;
         s.tags = s.normalized_tags()?;
         s.is_test = s.tags.iter().any(|tag| tag == "test");
@@ -271,7 +273,7 @@ impl Node {
         let policy = profile_policy(&self.c, &s.profile)?;
         ensure!(
             !self.active.lock().unwrap().contains_key(&path)
-                && !pending.values().any(|r| r.path() == path),
+                && !scheduler.pending.iter().any(|r| r.path() == path),
             "already running"
         );
         let a = control_dir(&path)?;
@@ -366,7 +368,14 @@ impl Node {
         }
         fs::create_dir(dir(id))?;
         let rec = Record {
-            order: pending.keys().next_back().copied().unwrap_or(0) + 1,
+            order: scheduler
+                .pending
+                .iter()
+                .map(|r| r.order)
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .context("queue order overflow")?,
             pending_transition: None,
             status: if s.queue.is_some() {
                 RunState::Queued
@@ -386,17 +395,21 @@ impl Node {
         // Never await this gate while holding launches. During a handover
         // even the first job in a new queue must wait for the next daemon.
         let dispatch = self.dispatch_gate.try_read().ok();
-        if rec.spec.queue.is_some()
+        if let Some(name) = &rec.spec.queue
             && (dispatch.is_none()
-                || pending.values().any(|r| r.spec.queue == rec.spec.queue)
+                || scheduler.held.contains(name)
+                || scheduler
+                    .pending
+                    .iter()
+                    .any(|r| r.spec.queue == rec.spec.queue)
                 || self
                     .active
                     .lock()
                     .unwrap()
                     .values()
-                    .any(|q| q == &rec.spec.queue))
+                    .any(|(_, q)| q == &rec.spec.queue))
         {
-            pending.insert(rec.order, rec);
+            scheduler.pending.push_back(rec);
             self.ready.notify_one();
         } else {
             self.start(rec, policy, cmd)?;
@@ -463,7 +476,7 @@ impl Node {
         self.active
             .lock()
             .unwrap()
-            .insert(path, rec.spec.queue.clone());
+            .insert(path, (id, rec.spec.queue.clone()));
         if let Err(e) = rec.transition(self, RunEvent::Started, None) {
             eprintln!("record start {id}: {e:#}");
         }
@@ -474,12 +487,11 @@ impl Node {
         loop {
             self.ready.notified().await;
             let _dispatch = self.dispatch_gate.read().await;
-            let mut pending = self.launches.lock().await;
+            let mut scheduler = self.launches.lock().await;
             while fs::read_to_string(state().join("approval")).is_ok_and(|v| v == self.c.hub_url) {
-                let Some(order) = next_ready(&pending, &self.active.lock().unwrap()) else {
+                let Some(mut rec) = scheduler.take_ready(&self.active.lock().unwrap()) else {
                     break;
                 };
-                let mut rec = pending.remove(&order).unwrap();
                 let prepared = (|| -> Result<_> {
                     let policy = profile_policy(&self.c, &rec.spec.profile)?;
                     let path = rec.path();
@@ -535,21 +547,17 @@ impl Node {
     }
     async fn action(self: &Arc<Self>, cmd: &protocol::Command) -> Result<()> {
         let id = cmd.run_id;
-        let mut pending = self.launches.lock().await;
-        let mut r = Record::load(id)?;
+        let mut scheduler = self.launches.lock().await;
+        let r = Record::load(id)?;
         if r.status == RunState::Queued {
             ensure!(
                 matches!(cmd.action, Action::Stop { .. }),
                 "queued run can only be stopped"
             );
-            let result = r.transition(self, RunEvent::Stopped, None);
-            // A stopped job must not be dispatched if only the append failed.
-            if result.is_ok() || Record::load(id)?.status.terminal() {
-                pending.remove(&r.order);
-            }
-            return result;
+            scheduler.cancel(self, id, None)?;
+            return Ok(());
         }
-        drop(pending);
+        drop(scheduler);
         let path = r.path();
         if r.status.terminal()
             && matches!(
@@ -1021,7 +1029,7 @@ async fn monitor(
         }
     };
     r.publish_before_release(n).await;
-    r.stage_transition(event, exit)?;
+    r.stage_transition(event, exit, None)?;
     if let Err(e) = summary(&r, &format!("exit={exit:?} {event:?}"), &metrics, peak) {
         eprintln!("summary: {e}")
     }
@@ -1045,12 +1053,12 @@ async fn session(n: &Arc<Node>) -> Result<()> {
         .into_iter()
         .filter(|s| Path::new(s).exists())
         .map(String::from)
-        .chain([n.c.driver.clone()])
+        .chain([n.c.driver.clone(), QUEUE_CAPABILITY.to_owned()])
         .chain((!n.c.memo_roots.is_empty()).then(|| MEMO_CAPABILITY.to_owned()))
         .collect();
     let enroll = Enrollment {
         node_id: n.id,
-        hostname: env::var("A2_NODE").unwrap_or(fs::read_to_string("/etc/hostname")?.trim().into()),
+        hostname: queues::hostname(),
         capabilities: caps,
     };
     let hub = n.c.hub_url.trim_end_matches('/');
@@ -1103,6 +1111,14 @@ async fn session(n: &Arc<Node>) -> Result<()> {
         if let Message::Text(t)=m{
         match serde_json::from_str::<HubFrame>(&t)?{
         HubFrame::Status(s)=>{status=s.status;approval(n,status)?;ensure!(status!=NodeState::Revoked,"revoked")},
+        HubFrame::Queue{request_id,request} if status==NodeState::Approved=>{
+            let result=match n.operations.try_read() {
+                Ok(_operation)=>queues::request(n,request,true).await,
+                Err(_)=>Err(anyhow::anyhow!("angeld is restarting for an update, retry shortly")),
+            };
+            let reply=result.unwrap_or_else(|e|QueueReply::Error{message:format!("{e:#}")});
+            socket.send(Message::Text(serde_json::to_string(&NodeFrame::Queue{request_id,reply})?.into())).await?;
+        },
         HubFrame::ReadMemo{request_id,run_id} if status==NodeState::Approved && !n.c.memo_roots.is_empty()=>{
             let node=n.clone();
             let memo=tokio::task::spawn_blocking(move || memo::read(&node,run_id)).await?.ok();
@@ -1143,6 +1159,10 @@ pub async fn local(body: Value) -> Result<Value> {
 }
 async fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
     let v: Value = serde_json::from_str(data)?;
+    if let Some(req) = v.get("queue_request") {
+        let reply = queues::request(n, serde_json::from_value(req.clone())?, false).await?;
+        return Ok(serde_json::to_value(reply)?);
+    }
     if let Some(id) = v.get("ack") {
         let run_id: RunId = serde_json::from_value(id.clone())?;
         let wake_id = from_slice(&fs::read(dir(run_id).join("wake")).context("no wake")?)?;
@@ -1158,12 +1178,7 @@ async fn handle(n: &Arc<Node>, data: &str) -> Result<Value> {
     let id = n.launch(spec).await?;
     let record = Record::load(id)?;
     let saved = record.spec;
-    let hostname = env::var("A2_NODE").unwrap_or_else(|_| {
-        fs::read_to_string("/etc/hostname")
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    });
+    let hostname = queues::hostname();
     let wake = saved.wake_info();
     Ok(
         json!({"hostname":hostname,"run_id":id,"state":record.status,"queue":saved.queue,"is_test":saved.is_test,"tags":saved.tags,"session_id":saved.session.id,"session_name":saved.session.name,"run_name":saved.run_name,"memo_title":saved.memo_title,"no_wake":saved.no_wake,"wake":wake}),
@@ -1186,7 +1201,7 @@ pub async fn daemon() -> Result<()> {
     let _ = fs::remove_file(&sock);
     let listener = UnixListener::bind(sock)?;
     let n = Arc::new(Node {
-        launches: tokio::sync::Mutex::new(Pending::new()),
+        launches: tokio::sync::Mutex::new(queues::Scheduler::default()),
         dispatch_gate: tokio::sync::RwLock::new(()),
         operations: Arc::new(tokio::sync::RwLock::new(())),
         ready: tokio::sync::Notify::new(),
@@ -1207,10 +1222,7 @@ pub async fn daemon() -> Result<()> {
             continue;
         }
         if rec.status == RunState::Queued {
-            ensure!(
-                n.launches.lock().await.insert(rec.order, rec).is_none(),
-                "duplicate queue order"
-            );
+            n.launches.lock().await.pending.push_back(rec);
             continue;
         }
         if rec.boot != boot() || matches!(group(rec.spec.id).await, Ok(None)) {
@@ -1226,10 +1238,11 @@ pub async fn daemon() -> Result<()> {
             n.active
                 .lock()
                 .unwrap()
-                .insert(rec.path().to_owned(), rec.spec.queue.clone());
+                .insert(rec.path().to_owned(), (rec.spec.id, rec.spec.queue.clone()));
             n.watch(rec, policy, None);
         }
     }
+    n.launches.lock().await.restore()?;
     let worker = n.clone();
     n.ready.notify_one();
     tokio::spawn(async move { worker.dispatch().await });

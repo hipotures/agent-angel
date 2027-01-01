@@ -108,7 +108,7 @@ fn cell(row: &Value, key: &str) -> String {
         text
     }
 }
-fn table(rows: &[Value], cols: &[(&str, &str)]) {
+pub(super) fn table(rows: &[Value], cols: &[(&str, &str)]) {
     let mut lines = vec![cols.iter().map(|c| c.0.to_owned()).collect::<Vec<_>>()];
     lines.extend(
         rows.iter()
@@ -536,7 +536,7 @@ fn terminal_width() -> usize {
     120
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(super) fn truncate_chars(text: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
@@ -614,27 +614,26 @@ fn format_runs_compact(rows: &[Value], opts: StatusOptions, width: usize, p: &Pa
         );
     }
 
-    let raw_rows: Vec<(String, String, String, String, String, String, String, String, String)> =
-        shown
-            .iter()
-            .map(|r| {
-                let state = r["state"].as_str().unwrap_or("-").to_owned();
-                let id = clean(r["run_id"].as_str().unwrap_or("-"));
-                let node = clean(r["hostname"].as_str().unwrap_or("-"));
-                let run = clean(r["run_name"].as_str().unwrap_or("-"));
-                let time = r["started_at"]
-                    .as_i64()
-                    .filter(|&t| t > 0)
-                    .map(compact_stamp)
-                    .unwrap_or_else(|| "-".into());
-                let dur = cell(r, "duration");
-                let exit = cell(r, "exit_code");
-                let wake = r["wake_state"].as_str().unwrap_or("-").to_owned();
-                let tags = cell(r, "tags");
-                let tags = if tags == "-" { String::new() } else { tags };
-                (state, id, node, run, time, dur, exit, wake, tags)
-            })
-            .collect();
+    let raw_rows: Vec<_> = shown
+        .iter()
+        .map(|r| {
+            let state = r["state"].as_str().unwrap_or("-").to_owned();
+            let id = clean(r["run_id"].as_str().unwrap_or("-"));
+            let node = clean(r["hostname"].as_str().unwrap_or("-"));
+            let run = clean(r["run_name"].as_str().unwrap_or("-"));
+            let time = r["started_at"]
+                .as_i64()
+                .filter(|&t| t > 0)
+                .map(compact_stamp)
+                .unwrap_or_else(|| "-".into());
+            let dur = cell(r, "duration");
+            let exit = cell(r, "exit_code");
+            let wake = r["wake_state"].as_str().unwrap_or("-").to_owned();
+            let tags = cell(r, "tags");
+            let tags = if tags == "-" { String::new() } else { tags };
+            (state, id, node, run, time, dur, exit, wake, tags)
+        })
+        .collect();
 
     let state_w = raw_rows.iter().map(|r| r.0.len()).max().unwrap_or(5).max(5);
     let id_w = raw_rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(2).max(2);

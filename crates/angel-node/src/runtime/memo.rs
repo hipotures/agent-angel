@@ -4,13 +4,21 @@ use sha2::{Digest, Sha256};
 use std::{io::Read, os::unix::fs::MetadataExt, path::Component};
 
 pub(super) fn read(node: &Node, id: RunId) -> Result<Memo> {
+    preview(node, id, true)
+}
+
+pub(super) fn preview(node: &Node, id: RunId, remote: bool) -> Result<Memo> {
     let spec = Record::load(id)?.spec;
     ensure!(
         spec.id == id && spec.session.compute_node_id == node.id && spec.agent_node_id == node.id,
         "wrong run"
     );
     let text = read_file(
-        &node.c.memo_roots,
+        if remote {
+            &node.c.memo_roots
+        } else {
+            std::slice::from_ref(&spec.session.session_dir)
+        },
         &spec.session.session_dir,
         &spec.memo_path,
     )?;

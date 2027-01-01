@@ -1,6 +1,6 @@
 ---
 name: a2
-version: "2026-12-28.3 (836124c6)"
+version: "2027-01-01.1 (50283e83)"
 description: Check prior runs and test tags, submit long-running local scientific workloads to angeld, respond to wakeups and recover from resource alerts.
 ---
 
@@ -33,9 +33,15 @@ Check each submission response for `is_test: true` (JSON path `data.is_test`). I
 - Before submitting, check `a2 status --all`, `a2 session list`, other workloads, CPU, RAM, GPU memory and comparability requirements. Record the plan and queue in the memo.
 - Use one shared `--queue` from the first submission onward, including across sessions and follow-up turns. Reuse the relevant existing queue. If none exists, use a stable name such as `gpu0` or `serial`. Never split a sequential batch across queues. A queue name does not select or reserve hardware.
 - Queues are local to a node. If work could overlap across nodes, outside the queue or on a node without queue support, submit only one step at a time after confirming the preceding step has finished. Never bypass a queue error by dropping the flag.
-- One `a2 submit --queue gpu0` both submits and schedules a step. An empty queue starts immediately. Later steps start automatically in acceptance order. Pausing holds the slot. Completion, failure or stopping releases it. Different queues and unqueued jobs may run concurrently.
+- One `a2 submit --queue gpu0` both submits and schedules a step. An empty open queue starts immediately. Later steps start automatically in the current queue order, initially acceptance order. Pausing holds the slot. Completion, failure or stopping releases it. Different queues and unqueued jobs may run concurrently.
 - Use distinct prepared directories and memos for outstanding steps. Do not edit them while waiting. Queue only independent trials that should run even after a failure. For adaptive studies submit one step and decide on the next after wake.
 - For a predetermined batch, prepare all steps first. Submit in order with `--no-wake` for intermediate steps and one final wake per serial batch. Check each acceptance and record each ID. Stop submitting on error and reconcile accepted IDs with `a2 status --all`. Never resubmit a `QUEUED` job. If the user cancels the batch, cancel waiting steps before stopping the active step.
+
+## Inspect and manage work queues
+
+- Use `a2 --json q` for local work queues, `a2 --json q --node HOSTNAME` for one node through the Hub or `a2 --json q --all` for all approved nodes. Check each node's `error` before interpreting an empty list. Use `a2 status --all` to include work outside named queues. The interactive `a2 q -i` view is for human operators.
+- Read `data[].queues[].runs[]` in dispatch order. Position 1 is next. A null `position` means the current job occupies the slot, including while paused. A queue with `held: true` accepts work but blocks new starts. Respect holds across restarts and upgrades.
+- When the user requests changes, use `a2 q top RUN_ID`, `bottom RUN_ID`, `move RUN_ID POSITION`, `hold QUEUE` or `resume QUEUE` on the intended node. Check the resulting order and any final wake. After an error or timeout, read the queue again before retrying. A queue can contain several sessions. Only use `clear QUEUE` when the user requested cancellation of every waiting job in that queue.
 
 ## Run an experiment
 
@@ -112,7 +118,10 @@ Use `a2 ack RUN_ID` for normal acknowledgment after delivery.
 
 ## Stop or cancel
 
-Use `a2 stop RUN_ID --reason "Specific cause and impact"` for every cancellation.
+Use `a2 q cancel RUN_ID --reason "Specific cause and impact"` to cancel only
+a waiting job. It fails safely if the job has started. Verify `STOPPED` with
+`a2 status RUN_ID`. For an authorized stop of a live job use
+`a2 stop RUN_ID --reason "Specific cause and impact"`.
 Record the actual cause without secrets. Do not bypass Agent Angel with solver
 STOP files or direct signals. A pending stop command is not confirmation.
 Check `a2 commands` and the run status before reporting a stop. A waiting job

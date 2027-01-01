@@ -1,4 +1,5 @@
 //! HTTP bodies and WebSocket frames for API v1. A repeated ID denotes a retry.
+pub use crate::queues::*;
 use crate::*;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,8 @@ pub enum EventBody {
         run_id: RunId,
         event: RunEvent,
         exit_code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<String>,
     },
     Alert {
         run_id: RunId,
@@ -88,6 +91,10 @@ pub enum Action {
 #[serde(tag = "type", content = "body", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum NodeFrame {
     Hello(Enrollment),
+    Queue {
+        request_id: CommandId,
+        reply: QueueReply,
+    },
     Event(Event),
     Memo {
         request_id: CommandId,
@@ -99,6 +106,10 @@ pub enum NodeFrame {
 pub enum HubFrame {
     Status(EnrollmentReply),
     Command(Command),
+    Queue {
+        request_id: CommandId,
+        request: QueueRequest,
+    },
     Received(EventId),
     ReadMemo {
         request_id: CommandId,

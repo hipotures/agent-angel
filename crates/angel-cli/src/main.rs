@@ -1,4 +1,5 @@
 mod human;
+mod queue;
 mod setup;
 use human::human;
 mod shim;
@@ -171,6 +172,9 @@ enum Cmd {
         #[arg(short = 'f', long)]
         follow: bool,
     },
+    /// List, reorder and hold work queues. Use -i for interactive controls.
+    #[command(visible_alias = "q")]
+    Queue(queue::Options),
     Status {
         #[arg(long,conflicts_with_all=["node","id"])]
         all: bool,
@@ -643,6 +647,7 @@ async fn execute(cli: Cli) -> Result<Value> {
     let post = |s: &str| client.post(format!("{base}/{s}")).json(&json!({}));
     let req = match cli.cmd {
         Daemon | Install { .. } | Skill | WatchProbe { .. } | Logs { .. } => unreachable!(),
+        Queue(options) => return queue::run(options, client, base, cli.yes, cli.json).await,
         Doctor { verify_sandbox } => return setup::doctor(&c, verify_sandbox).await,
         Sessions { action } => match action {
             SessionAction::List => get("sessions"),
@@ -1063,14 +1068,14 @@ fn main() -> std::process::ExitCode {
         .enable_all()
         .build()
         .unwrap();
-    let is_logs = matches!(cli.cmd, Cmd::Logs { .. });
+    let custom_output = matches!(cli.cmd, Cmd::Logs { .. } | Cmd::Queue(_));
     match rt.block_on(execute(cli)) {
         Ok(v) => {
             if json {
                 println!("{}", json!({"schema_version":1,"ok":true,"data":v}))
             } else if let (Some(opts), Some(rows)) = (status_opts, v.as_array()) {
                 human::runs_compact(rows, opts)
-            } else if !is_logs {
+            } else if !custom_output {
                 human(&v)
             }
             std::process::ExitCode::SUCCESS

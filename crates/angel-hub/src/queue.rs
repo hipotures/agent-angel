@@ -46,6 +46,7 @@ pub async fn ingest(h: &Hub, e: &Event) -> Result<()> {
             run_id,
             event,
             exit_code,
+            ..
         } => {
             let id = run_id.to_string();
             let state: RunState = decode(

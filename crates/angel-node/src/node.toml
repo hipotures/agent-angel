@@ -1,4 +1,5 @@
 # memo_roots = ["/work/projects"]  # Optional. Grants Hub clients read access to registered memos.
+# share_queue_logs = false         # Enable only to share live queue logs with all Hub clients.
 hub_url = "http://angel.homestack.app:8080"
 driver = "herdr"
 metrics_url = "http://127.0.0.1:8790/health"

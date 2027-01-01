@@ -1,31 +1,12 @@
 use super::*;
 use axum::http::{StatusCode, header};
 use pulldown_cmark::{Event as Md, Parser, Tag, TagEnd, html};
-use std::{collections::HashMap, sync::Mutex};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 pub struct Request {
     pub id: CommandId,
     pub run: RunId,
     pub reply: oneshot::Sender<Option<Memo>>,
-}
-
-#[derive(Default)]
-pub struct Connections(Mutex<HashMap<String, mpsc::Sender<Request>>>);
-impl Connections {
-    pub fn register(&self, id: &str, tx: mpsc::Sender<Request>) {
-        let mut connections = self.0.lock().unwrap();
-        connections.retain(|_, sender| !sender.is_closed());
-        connections.insert(id.to_owned(), tx);
-    }
-    pub fn get(&self, id: &str) -> Option<mpsc::Sender<Request>> {
-        self.0
-            .lock()
-            .unwrap()
-            .get(id)
-            .filter(|tx| !tx.is_closed())
-            .cloned()
-    }
 }
 
 // Render formatting only. Never load resources or follow links from a project file.

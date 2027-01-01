@@ -341,11 +341,13 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
                 spec: Box::new(s.clone()),
             },
             EventBody::Transition {
+                stop_reason: None,
                 run_id: s.id,
                 event: RunEvent::Started,
                 exit_code: None,
             },
             EventBody::Transition {
+                stop_reason: None,
                 run_id: s.id,
                 event: RunEvent::Completed,
                 exit_code: Some(0),
@@ -458,6 +460,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
     assert!(close().send().await?.status().is_client_error());
     for payload in [
         EventBody::Transition {
+            stop_reason: None,
             run_id: spec.id,
             event: RunEvent::Started,
             exit_code: None,
@@ -472,6 +475,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             },
         },
         EventBody::Transition {
+            stop_reason: None,
             run_id: spec.id,
             event: RunEvent::Completed,
             exit_code: Some(0),
@@ -683,6 +687,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             event_id: EventId::random(),
             created_at_ms: 7000,
             payload: EventBody::Transition {
+                stop_reason: None,
                 run_id: next.id,
                 event: RunEvent::Failed {
                     reason: Failure::Sandbox,
@@ -735,6 +740,7 @@ async fn hub_restart_and_replay() -> anyhow::Result<()> {
             event_id: EventId::random(),
             created_at_ms: 8000,
             payload: EventBody::Transition {
+                stop_reason: None,
                 run_id: inherited.id,
                 event: RunEvent::Failed {
                     reason: Failure::Sandbox,

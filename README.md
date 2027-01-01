@@ -62,8 +62,8 @@ paused jobs. You can still stop or unpause them. Unqueued work can extend
 the wait. The old daemon finishes reading the logs and recording the exit
 status. It then briefly blocks submissions while the installer validates
 the saved queue and restarts the service. Retry a submission that reports
-an update in progress. The new daemon restores the queue in its original
-order. There is no need to resubmit pending jobs.
+an update in progress. The new daemon restores the saved order and any
+manual queue holds. There is no need to resubmit pending jobs.
 
 For the first upgrade from a daemon without handover support, the updater
 waits for the entire queue to drain. Avoid new submissions during this
@@ -252,7 +252,8 @@ in UTC. Use `--json` for full IDs and Unix timestamps.
 
 Use the same `--queue` from the first submission onward to serialize trials
 on one node, even across sessions. Each command submits and schedules one
-run. The first starts immediately. Later runs wait in acceptance order.
+run. On an open queue the first starts immediately. Later runs wait in
+acceptance order by default.
 Prepare a separate directory, runner and memo for every outstanding step.
 
 ```sh
@@ -270,7 +271,8 @@ For steps that depend on the result, decide what to submit after the wake.
 The node restores waiting jobs on restart. Keep inputs unchanged until done.
 
 The Sessions view shows the running or paused step first, then the earliest
-waiting step (`QUEUED`), otherwise the last outcome. A successful open session
+submitted waiting step (`QUEUED`), otherwise the last outcome. Use `a2 q`
+for the current dispatch order. A successful open session
 shows `IDLE`. A closed session shows `CLOSED`. The API returns this as
 `activity` and keeps `status` for the open/closed lifecycle.
 
@@ -281,6 +283,66 @@ confirmation. Stop reasons are visible on the Hub. Never include secrets.
 
 Upgrade the Hub, CLI and node together. Run `make install` on each node
 and check the [upgrade status](#upgrade-a-busy-node) if it was busy.
+
+### Manage work queues from the terminal
+
+`a2 queue` and `a2 q` read the local daemon by default. Use `--node` with a
+hostname or UUID prefix to reach one node through the Hub. Use `--all` for
+all approved nodes. Each unavailable node has a separate error. The view
+includes test jobs, running and paused jobs in named queues, waiting jobs
+and empty queues on hold. Use `a2 status --all` for work outside queues.
+
+```sh
+a2 q                       # Local queues in dispatch order
+a2 q gpu0 --watch          # Refresh one local queue every two seconds
+a2 q --node gpu            # One node through the Hub
+a2 q --all -i              # Interactive view across nodes
+a2 --json q --all          # One snapshot, or add --watch for JSON lines
+```
+
+Position 1 is the next waiting job. The current job occupies its own slot
+until it finishes, including while paused. Use a full run UUID, a unique
+prefix or an exact run name. These examples show individual operations.
+
+```sh
+a2 q top RUN_ID
+a2 q bottom RUN_ID
+a2 q move RUN_ID 2
+a2 q cancel RUN_ID --reason "Duplicate trial"
+a2 q hold gpu0
+a2 q resume gpu0
+a2 q --node gpu clear gpu0
+```
+
+`hold` prevents new starts, even on an empty queue. Running jobs continue.
+`resume` releases that hold. Both the hold and the waiting order survive
+restarts and upgrades. During a scheduled upgrade, `Update pending`
+(`update_pending` in JSON) marks a temporary block on all queue starts
+on that node. This block ends automatically.
+
+`cancel` and `clear` affect only waiting jobs. Clearing requires confirmation
+or `--yes`. The node rejects a move or clear if the waiting list changed
+since it was read. Check the queue again after a timeout or partial failure.
+Direct commands target one node at a time. In the interactive view, commands
+always target the selected row's node.
+
+| Key in `a2 q -i` | Action |
+| --- | --- |
+| ↑ / ↓, click or scroll | Select a row or scroll the preview |
+| Shift+↑ / Shift+↓ | Move the selected waiting job one position |
+| Enter / M | Show details / preview the current memo |
+| L | Cycle through live stdout, stderr and the list |
+| Tab / Esc | Cycle panels / return to the list |
+| P | Hold or resume this queue |
+| D / Shift+C | Confirm cancellation of this job / all waiting jobs in this queue |
+| Q | Quit |
+
+Local previews use the daemon socket. Remote memo access follows
+[`memo_roots`](#commands-and-memos). Remote log access is disabled by default.
+To share the last 64 KiB of each active job's current log files with **every
+Hub client**, set `share_queue_logs = true` above the profile sections of
+`~/.config/agent-angel/node.toml` on the compute node. Restart `angeld` when
+idle. Only enable this on a trusted network. Logs can contain secrets.
 
 ### Commands and memos
 
@@ -578,6 +640,8 @@ access, use Pangolin and block direct access to the Hub port.
 | POST /api/v1/nodes/enroll | Enrollment | EnrollmentReply |
 | POST /api/v1/events | Event | EventReceipt |
 | GET /api/v1/ws | NodeFrame after WebSocket upgrade | HubFrame |
+| GET /api/v1/queues | Optional `node` hostname or UUID prefix | Live queue snapshots with per-node errors when listing all nodes |
+| POST /api/v1/queues/{id} | Full node UUID and JSON `action` of `list`, `hold`, `resume`, `move`, `cancel`, `clear` or `read` | Live node response, caching disabled |
 | POST /api/v1/queued-submissions | Submitted event with queue name | Session ID, session name and step name |
 | POST /api/v1/runs/{id}/stop | Required reason (1–512 printable characters), optional force | Stop command |
 | POST /api/v1/submissions | Event with Submitted payload | Session ID, session name and step name |
@@ -596,6 +660,13 @@ access, use Pangolin and block direct access to the Hub port.
 | GET /api/v1/wakes | Optional `include_tests` | Wake list with state, account, error and retry time |
 | POST /api/v1/wakes/{id}/dismiss | `{}` | `wake_id`, `run_id`, `state` (`ACKED`) |
 | POST /api/v1/wakes/{id}/account | `{"account_id":"profile123"}` | `wake_id`, `run_id`, `account_id`, `state` |
+
+Queue requests require a live approved node with `queue-control-v1`.
+Send `queue` for hold, resume and clear, and `run_id` for move, cancel and
+read. Move takes a one-based `position`. Move and clear also take `expected`,
+the ordered UUIDs of all waiting jobs in that queue. Cancel and clear take
+a printable `reason` of 1–512 characters. Read takes a `stream` of `memo`,
+`stdout` or `stderr`. The Hub never schedules these requests for later delivery.
 
 The node stores its UUID in `~/.local/state/agent-angel/node_id`. On connection
 it sends `HELLO` and receives `STATUS`. Only approved nodes receive commands.

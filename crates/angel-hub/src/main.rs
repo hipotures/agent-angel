@@ -12,15 +12,19 @@ use axum::{
 use serde_json::{Value as V, from_str as parse, json, to_string as encode};
 use sqlx::{Row, SqlitePool, query as q, query_scalar as scalar, sqlite::*};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
+mod connections;
 mod memo;
 mod pagination;
 mod queue;
+mod queues;
 mod sessions;
 mod web;
+use connections::Connections;
 #[derive(Clone)]
 struct Hub {
     db: SqlitePool,
-    memos: Arc<memo::Connections>,
+    memos: Arc<Connections<memo::Request>>,
+    queues: Arc<Connections<queues::Request>>,
     auto: Vec<ipnet::IpNet>,
     quota: Arc<dyn QuotaProvider>,
 }
@@ -68,6 +72,7 @@ async fn main() -> Result<()> {
         .execute(&db).await?;
     let h = Hub {
         memos: Arc::default(),
+        queues: Arc::default(),
         db,
         auto: env::var("A2_AUTO_APPROVE_CIDRS")
             .unwrap_or_default()
@@ -107,6 +112,8 @@ async fn main() -> Result<()> {
         )
         .route("/api/v1/runs/{id}", get(run))
         .route("/api/v1/memos/{id}", get(memo::show))
+        .route("/api/v1/queues", get(queues::list))
+        .route("/api/v1/queues/{id}", post(queues::control))
         .route(DRAINS, post(drain))
         .route("/api/v1/drains/{id}", axum::routing::delete(undrain))
         .with_state(h);
@@ -197,9 +204,20 @@ async fn channel(h: Hub, mut ws: WebSocket) -> Result<()> {
         h.memos.register(&id, tx.clone());
     }
     let mut pending: Option<memo::Request> = None;
+    let (queue_tx, mut queue_requests) = tokio::sync::mpsc::channel::<queues::Request>(8);
+    if e.capabilities.iter().any(|c| c == QUEUE_CAPABILITY) {
+        h.queues.register(&id, queue_tx);
+    }
+    let mut queue_pending: Option<(CommandId, tokio::sync::oneshot::Sender<QueueReply>)> = None;
     let mut sent = std::collections::HashSet::new();
     loop {
         tokio::select! {
+        Some(call)=queue_requests.recv(), if queue_pending.is_none()=>{
+            if call.reply.is_closed(){continue}
+            let frame=HubFrame::Queue{request_id:call.id,request:call.request};
+            ws.send(Message::Text(encode(&frame)?.into())).await?;
+            queue_pending=Some((call.id,call.reply));
+        },
         Some(request)=requests.recv(), if pending.is_none()=>{
             if request.reply.is_closed(){continue}
             let frame=HubFrame::ReadMemo{request_id:request.id,run_id:request.run};
@@ -208,6 +226,7 @@ async fn channel(h: Hub, mut ws: WebSocket) -> Result<()> {
         },
         _=timer.tick()=>{
         if pending.as_ref().is_some_and(|p|p.reply.is_closed()){pending=None;}
+        if queue_pending.as_ref().is_some_and(|(_,tx)|tx.is_closed()){queue_pending=None;}
         let state:String=scalar("SELECT status FROM nodes WHERE id=?").bind(&id).fetch_one(&h.db).await?;
         ws.send(Message::Text(encode(&HubFrame::Status(EnrollmentReply{node_id:e.node_id,status:decode(state.clone())?}))?.into())).await?;
         if state=="REVOKED"{break}
@@ -218,6 +237,12 @@ async fn channel(h: Hub, mut ws: WebSocket) -> Result<()> {
         },
         message=ws.recv()=>match message{
         Some(Ok(Message::Text(m)))=>{match parse(&m)?{
+            NodeFrame::Queue{request_id,reply}=>{
+                if queue_pending.as_ref().is_some_and(|(id,_)|*id==request_id)
+                    && let Some((_,tx))=queue_pending.take(){
+                    let _=tx.send(reply);
+                }
+            },
             NodeFrame::Memo{request_id,memo}=>{
                 if pending.as_ref().is_some_and(|p|p.id==request_id) && let Some(request)=pending.take(){
                     let _=request.reply.send(memo.filter(|v|v.text.len()<=MAX_MEMO_BYTES));
@@ -319,7 +344,9 @@ const RUNS_SQL: &str = "SELECT json_object(
     'is_test',json(iif(r.is_test,'true','false')),'session_test',json(iif(r.session_test,'true','false')),'tags',json(r.tags),
     'node_id',r.compute_node_id,'hostname',n.hostname,'state',r.state,'account_id',r.account_id,'agent',json_extract(r.spec,'$.console.agent'),
     'queue',json_extract(r.spec,'$.queue'),
-    'stop_reason',(SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='STOP' ORDER BY rowid DESC LIMIT 1),
+    'stop_reason',coalesce(
+        CASE WHEN r.state='STOPPED' AND r.started_at IS NULL THEN (SELECT json_extract(payload_json,'$.stop_reason') FROM events WHERE run_id=r.id AND kind='TRANSITION' ORDER BY rowid DESC LIMIT 1) END,
+        (SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='STOP' ORDER BY rowid DESC LIMIT 1)),
     'pause_reason',CASE WHEN r.pause_requested OR r.state='PAUSED' THEN (SELECT json_extract(body,'$.action.reason') FROM commands WHERE run_id=r.id AND json_extract(body,'$.action.type')='PAUSE' ORDER BY rowid DESC LIMIT 1) END,
     'alert',json(CASE WHEN r.state IN ('RUNNING','PAUSED') THEN (SELECT json_extract(payload_json,'$.report') FROM events WHERE run_id=r.id AND kind='ALERT' ORDER BY rowid DESC LIMIT 1) END),
     'exit_code',r.exit_code,'fail_reason',r.fail_reason,'created_at',r.created_at,
@@ -368,14 +395,13 @@ fn dashboard_url(name: &str) -> Option<String> {
 }
 
 fn decorate_row(h: &Hub, row: &mut V) {
-    if row.get("session_dir").is_some_and(V::is_null) {
-        if let Some(parent) = row["memo_path"]
+    if row.get("session_dir").is_some_and(V::is_null)
+        && let Some(parent) = row["memo_path"]
             .as_str()
             .and_then(|path| std::path::Path::new(path).parent())
             .filter(|path| !path.as_os_str().is_empty())
-        {
-            row["session_dir"] = json!(parent);
-        }
+    {
+        row["session_dir"] = json!(parent);
     }
     if let Some(name) = row["session_name"].as_str().and_then(dashboard_url) {
         row["dashboard_url"] = json!(name);
