@@ -149,6 +149,7 @@ printf 'Signed in as agy-user@example.com (Google OAuth).\n'
             .env("PATH", &path)
             .env("HERDR_PANE_ID", format!("pane-{agent}"))
             .env_remove("A2_AGENT")
+            .env_remove("CODEX_THREAD_ID")
             .env("A2_CONSOLE_EXPECTED_AGENT", agent)
             .env("HOME", &dir)
             .env_remove("CODEX_HOME")

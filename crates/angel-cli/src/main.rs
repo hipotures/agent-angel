@@ -45,6 +45,12 @@ enum Cmd {
         hub_url: Option<String>,
         #[arg(long)]
         driver: Option<String>,
+        /// Schedule a background update if this node is busy.
+        #[arg(long, conflicts_with = "wait")]
+        defer: bool,
+        /// Wait for active workloads and hand the queue to the new daemon.
+        #[arg(long)]
+        wait: bool,
     },
     Doctor {
         #[arg(long)]
@@ -618,9 +624,15 @@ async fn execute(cli: Cli) -> Result<Value> {
     {
         return watch_probe(url, interval, timeout, expect_status).await;
     }
-    if let Install { hub_url, driver } = cli.cmd {
+    if let Install {
+        hub_url,
+        driver,
+        defer,
+        wait,
+    } = cli.cmd
+    {
         confirm(cli.yes)?;
-        return setup::install(hub_url, driver);
+        return setup::install(hub_url, driver, defer, wait);
     }
     let c = config()?;
     let client = reqwest::Client::builder()

@@ -3,6 +3,7 @@ Description=Agent Angel local supervisor
 After=network.target
 
 [Service]
+Type=exec
 ExecStart=%h/.local/bin/angeld
 Restart=on-failure
 RestartSec=5

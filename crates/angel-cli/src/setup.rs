@@ -9,33 +9,13 @@ use std::{
     path::PathBuf,
     process::Command,
 };
+mod upgrade;
+
 fn ok(command: &str, args: &[&str]) -> bool {
     Command::new(command)
         .args(args)
         .output()
         .is_ok_and(|o| o.status.success())
-}
-// A running workload still depends on angeld's pipe readers and exit watcher.
-fn ensure_idle() -> Result<()> {
-    let dir = state().join("runs");
-    if !dir.exists() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path().join("run.json");
-        if !path.exists() {
-            continue;
-        }
-        let record: Value = serde_json::from_slice(&fs::read(&path)?)?;
-        let status: RunState = serde_json::from_value(record["status"].clone())
-            .with_context(|| format!("unknown run status in {}", path.display()))?;
-        ensure!(
-            status.terminal(),
-            "angeld has an outstanding run ({}); retry make install after the run finishes",
-            path.parent().unwrap().display()
-        );
-    }
-    Ok(())
 }
 
 fn skill_paths() -> Vec<PathBuf> {
@@ -90,7 +70,10 @@ pub fn skill_declared_hash(version: &str) -> Option<&str> {
 pub fn skill_body_hash(text: &str) -> String {
     let body = text
         .strip_prefix("---\n")
-        .and_then(|rest| rest.find("\n---\n").map(|pos| &rest[pos + "\n---\n".len()..]))
+        .and_then(|rest| {
+            rest.find("\n---\n")
+                .map(|pos| &rest[pos + "\n---\n".len()..])
+        })
         .unwrap_or(text);
     angel_node::sha256_hex(body.as_bytes())[..8].to_owned()
 }
@@ -124,50 +107,79 @@ pub fn skill_status() -> Value {
     })
 }
 
-fn install_skills() -> Result<Vec<PathBuf>> {
+fn install_skills(files: &mut upgrade::Changes) -> Result<Vec<PathBuf>> {
     let paths = skill_paths();
     for path in &paths {
         fs::create_dir_all(path.parent().unwrap())?;
-        atomic(path, crate::SKILL.as_bytes())?;
+        files.replace(path, Some(crate::SKILL.as_bytes()))?;
     }
     Ok(paths)
 }
 
-pub fn install(url: Option<String>, driver: Option<String>) -> Result<Value> {
+pub fn install(
+    url: Option<String>,
+    driver: Option<String>,
+    defer: bool,
+    wait: bool,
+) -> Result<Value> {
+    let _lock = upgrade::serialize(wait)?;
+    if wait {
+        upgrade::unstage_worker()?;
+        eprintln!("Waiting for a safe handover from angeld...");
+    }
     let bin = home().join(".local/bin");
     let units = home().join(".config/systemd/user");
     let was_active = ok(
         "systemctl",
         &["--user", "is-active", "--quiet", "angeld.service"],
     );
-    if was_active {
-        ensure_idle()?;
+    let file = config_dir().join("node.toml");
+    let read_config = || -> Result<Option<String>> {
+        Ok(file
+            .try_exists()?
+            .then(|| fs::read_to_string(&file))
+            .transpose()?)
+    };
+    let original = read_config()?;
+    let mut conf: toml::Value = toml::from_str(original.as_deref().unwrap_or(DEFAULT))?;
+    let changed = url.is_some() || driver.is_some();
+    let switch_hub = url
+        .as_deref()
+        .is_some_and(|u| conf.get("hub_url").and_then(toml::Value::as_str) != Some(u));
+    if let Some(url) = &url {
+        conf["hub_url"] = url.clone().into()
     }
-    for dir in [&bin, &units, &config_dir(), &state()] {
+    if let Some(driver) = &driver {
+        angel_drivers::Terminal::new(driver)?;
+        conf["driver"] = driver.clone().into()
+    }
+    let validated: Config = conf.clone().try_into()?;
+    for profile in validated.profiles.values() {
+        profile.validate()?;
+    }
+    let lease = upgrade::acquire(wait, switch_hub)?;
+    if matches!(lease, update::Handover::Busy) {
+        ensure!(
+            defer,
+            "angeld has an outstanding run or command; use --defer or --wait"
+        );
+        ensure!(
+            was_active,
+            "angeld.service is not active, cannot defer the update"
+        );
+        return upgrade::defer(url.as_deref(), driver.as_deref());
+    }
+    ensure!(
+        was_active || matches!(lease, update::Handover::Offline),
+        "running angeld is not managed by the active user service"
+    );
+    ensure!(
+        read_config()? == original,
+        "node.toml changed while waiting for the update, retry installation"
+    );
+    for dir in [&bin, &units, &config_dir()] {
         fs::create_dir_all(dir)?
     }
-    let file = config_dir().join("node.toml");
-    let mut conf: toml::Value = toml::from_str(&if file.exists() {
-        fs::read_to_string(&file)?
-    } else {
-        DEFAULT.into()
-    })?;
-    let changed = url.is_some() || driver.is_some();
-    if let Some(url) = url {
-        conf["hub_url"] = url.into()
-    }
-    if let Some(driver) = driver {
-        angel_drivers::Terminal::new(&driver)?;
-        conf["driver"] = driver.into()
-    }
-    if changed || !file.exists() {
-        atomic(&file, toml::to_string_pretty(&conf)?.as_bytes())?
-    }
-    config()?;
-    let tmp = bin.join(format!(".a2-{}", std::process::id()));
-    fs::copy(std::env::current_exe()?, &tmp)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
-    fs::rename(tmp, bin.join("a2"))?;
     let link = bin.join("angeld");
     if link.is_symlink() {
         ensure!(
@@ -175,28 +187,50 @@ pub fn install(url: Option<String>, driver: Option<String>) -> Result<Value> {
             "angeld link conflict"
         )
     } else {
-        symlink("a2", link)?
+        ensure!(!link.try_exists()?, "angeld link conflict");
     }
-    let skills = install_skills()?;
-    atomic(
+    let mut files = upgrade::Changes::default();
+    let skills = install_skills(&mut files)?;
+    files.replace(
         &units.join("angeld.service"),
-        include_bytes!("../angeld.service"),
+        Some(include_bytes!("../angeld.service")),
     )?;
-    ensure!(
-        ok("systemctl", &["--user", "daemon-reload"])
-            && ok("systemctl", &["--user", "enable", "angeld.service"]),
-        "systemd user activation failed"
-    );
-    if was_active {
-        ensure_idle()?;
+    upgrade::verify(&lease, switch_hub)?;
+    if changed || !file.try_exists()? {
+        files.replace(&file, Some(toml::to_string_pretty(&conf)?.as_bytes()))?;
     }
-    // Restart also starts an inactive service, which covers fresh installs.
-    ensure!(
-        ok("systemctl", &["--user", "restart", "angeld.service"]),
-        "systemd user restart failed"
-    );
+    files.replace(&bin.join("a2"), None)?;
+    if !link.is_symlink() {
+        files.link(&link)?;
+    }
+    let activate = || -> Result<()> {
+        ensure!(
+            ok("systemctl", &["--user", "daemon-reload"])
+                && ok("systemctl", &["--user", "enable", "angeld.service"]),
+            "systemd user activation failed"
+        );
+        upgrade::verify(&lease, switch_hub)?;
+        // Restart also starts an inactive service, which covers fresh installs.
+        ensure!(
+            ok("systemctl", &["--user", "restart", "angeld.service"]),
+            "systemd user restart failed"
+        );
+        Ok(())
+    };
+    if let Err(e) = activate() {
+        drop(files);
+        if !ok("systemctl", &["--user", "daemon-reload"]) {
+            eprintln!("Could not reload the previous systemd configuration");
+        }
+        // 'start' is a no-op if the old daemon never actually stopped.
+        if was_active && !ok("systemctl", &["--user", "start", "angeld.service"]) {
+            eprintln!("Could not start the previous angeld.service");
+        }
+        anyhow::bail!("{e}, rolled back installed files");
+    }
+    files.commit();
     Ok(
-        json!({"installed":bin,"service":"angeld.service","restarted":was_active,"skills":skills,"skill_version":skill_version(crate::SKILL),"skill_command":"a2 --skill"}),
+        json!({"deferred":false,"installed":bin,"service":"angeld.service","restarted":was_active,"skills":skills,"skill_version":skill_version(crate::SKILL),"skill_command":"a2 --skill"}),
     )
 }
 pub fn current_driver(c: &Config) -> &str {

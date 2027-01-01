@@ -23,13 +23,25 @@ def check(home):
         sock.bind(("127.0.0.1", 0))
         bind = "127.0.0.1:%d" % sock.getsockname()[1]
     url = "http://" + bind
-    env = dict(os.environ, HOME=str(home), PATH=f"{home}:{binaries}:/usr/bin:/bin",
+    env = dict(HOME=str(home), PATH=f"{home}:{binaries}:/usr/bin:/bin",
                A2_BIND=bind, A2_HUB_URL=url, A2_AUTO_APPROVE_CIDRS="127.0.0.1/32",
                A2_DB=str(home / "test.db"))
     for name, script in {
-        "systemd-run": """echo "${!#}" >> starts
+        "systemd-run": r"""if test "${!#}" = --help; then exit 0; fi
+if [[ "$*" == *angeld-update.service* ]]; then
+    while test "$1" != --; do shift; done
+    shift
+    printf '%s\n' "$@" > update-args
+    exit 0
+fi
+echo "${!#}" >> starts
 while test -d "$HOME" && ! test -f "release-${!#}"; do sleep .05; done""",
-        "systemctl": "exit 1",
+        "systemctl": """case "$2" in
+    show) echo LoadState=not-found; exit 1 ;;
+    restart)
+        touch restarting
+        while test -d "$HOME" && ! test -f restarted; do sleep .05; done ;;
+esac""",
     }.items():
         path = home / name
         path.write_text("#!/bin/bash\n" + script + "\n")
@@ -42,7 +54,7 @@ while test -d "$HOME" && ! test -f "release-${!#}"; do sleep .05; done""",
     def submit(name, session, queue):
         (home / name).mkdir()
         (home / name / "memo.md").write_text(f"Test {name}")
-        return cli("submit", "--session", session, "--name", name, "--session-dir", name,
+        return cli("submit", "--test", "--session", session, "--name", name, "--session-dir", name,
                    "--memo", "memo.md", "--profile", "cpu-strict", "--no-wake",
                    "--queue", queue, "--", "/bin/echo", name)["state"]
 
@@ -59,6 +71,7 @@ while test -d "$HOME" && ! test -f "release-${!#}"; do sleep .05; done""",
 
     hub = subprocess.Popen(["angel-hub"], cwd=home, env=env)
     daemon = None
+    installer = None
     starts = home / "starts"
     starts.touch()
     try:
@@ -96,9 +109,112 @@ while test -d "$HOME" && ! test -f "release-${!#}"; do sleep .05; done""",
         assert starts.read_text().splitlines() == ["first", "other", "second", "third"]
         cli("session", "close", "alpha")
         assert cli("session", "show", "alpha")["activity"] == "CLOSED"
-    finally:
-        for name in ("first", "second", "third", "cancel", "other"):
+
+        # A deferred upgrade leaves a paused job and its log readers alone.
+        # Capture systemd-run's actual argv, then run that worker ourselves.
+        assert submit("active", "upgrade", "gpu0") == "RUNNING"
+        assert submit("after", "upgrade", "gpu0") == "QUEUED"
+        assert submit("last", "upgrade", "gpu0") == "QUEUED"
+        paused = home / "active/.a2/paused"
+        paused.touch()
+        wait_for(lambda: cli("status", "active")["state"] == "PAUSED")
+        installed = home / ".local/bin/a2"
+        installed.parent.mkdir(parents=True)
+        installed.write_text("original")
+        result = cli("install", "--yes", "--defer")
+        assert result["deferred"] and not result["restarted"]
+        worker = (home / "update-args").read_text().splitlines()
+        installer = subprocess.Popen(worker, cwd=home, env=env)
+        wait_for(lambda: not Path(worker[0]).exists())
+        assert installed.read_text() == "original"
+        assert not (home / "restarting").exists()
+        # Control commands must remain available during the wait.
+        cli("pause", "active", "--reason", "test update")
+        pause = home / "active/.a2/pause"
+        wait_for(pause.exists)
+        cli("unpause", "active")
+        wait_for(lambda: not pause.exists())
+        paused.unlink()
+        (home / "release-active").touch()
+        wait_for((home / "restarting").exists)
+        assert starts.read_text().splitlines()[-1] == "active"
+        assert cli("status", "after")["state"] == "QUEUED"
+        # Admission stays closed from the idle check through systemctl restart.
+        late = subprocess.run(["a2", "--json", "submit", "--test", "--no-wake",
+                               "--session-dir", "active", "--memo", "memo.md", "--", "/bin/true"],
+                              cwd=home, env=env, capture_output=True, timeout=5)
+        assert late.returncode and "restarting" in json.loads(late.stdout)["error"]["message"]
+        stop(daemon)
+        daemon = subprocess.Popen([installed, "daemon"], cwd=home, env=env)
+        (home / "restarted").touch()
+        assert installer.wait(timeout=5) == 0
+        wait_for(lambda: cli("status", "after")["state"] == "RUNNING")
+        assert cli("status", "active")["state"] == "DONE"
+        (home / "release-after").touch()
+        wait_for(lambda: cli("status", "last")["state"] == "RUNNING")
+        (home / "release-last").touch()
+        wait_for(lambda: cli("session", "show", "upgrade")["activity"] == "IDLE")
+        assert starts.read_text().splitlines()[4:] == ["active", "after", "last"]
+
+        # Cancelling a waiting update must re-open the dispatch gate without
+        # a restart. A separate empty queue also waits during the handover.
+        assert submit("long", "long", "gpu0") == "RUNNING"
+        assert submit("next", "long", "gpu0") == "QUEUED"
+        with socket.socket(socket.AF_UNIX) as lease:
+            lease.settimeout(5)
+            lease.connect(str(home / ".local/state/agent-angel/socket"))
+            lease.sendall(b'{"prepare_install":"wait"}\n')
+            with lease.makefile() as response:
+                assert json.loads(response.readline())["install"] == "waiting"
+                assert submit("parallel", "parallel", "gpu1") == "QUEUED"
+        wait_for(lambda: cli("status", "parallel")["state"] == "RUNNING")
+        (home / "release-long").touch()
+        wait_for(lambda: cli("status", "next")["state"] == "RUNNING")
+        assert starts.read_text().splitlines()[7:] == ["long", "parallel", "next"]
+        for name in ("parallel", "next"):
             (home / f"release-{name}").touch()
+            wait_for(lambda: cli("status", name)["state"] == "DONE")
+
+        # A failed pause event cannot release a queue slot. Replace the empty
+        # spool with a directory so even a privileged test process fails to append.
+        assert submit("writing", "retry", "gpu0") == "RUNNING"
+        assert submit("pending", "retry", "gpu0") == "QUEUED"
+        wait_for(lambda: cli("status", "writing")["state"] == "RUNNING")
+        state = home / ".local/state/agent-angel"
+        spool = state / "spool.jsonl"
+        record = state / "runs" / cli("status", "writing")["run_id"] / "run.json"
+        wait_for(lambda: spool.stat().st_size == 0)
+        spool.unlink()
+        spool.mkdir()
+        (home / "writing/.a2/paused").touch()
+        wait_for(lambda: json.loads(record.read_text()).get("pending_transition"))
+        assert starts.read_text().splitlines()[-1] == "writing"
+        spool.rmdir()
+        spool.touch()
+        wait_for(lambda: cli("status", "writing")["state"] == "PAUSED")
+        assert cli("status", "pending")["state"] == "QUEUED"
+
+        # Interrupt between the durable terminal state and its event append.
+        # The next daemon must replay that event before skipping finished jobs.
+        wait_for(lambda: spool.stat().st_size == 0)
+        spool.unlink()
+        spool.mkdir()
+        (home / "release-writing").touch()
+        wait_for(lambda: json.loads(record.read_text())["status"] == "DONE")
+        assert json.loads(record.read_text()).get("pending_transition")
+        stop(daemon)
+        spool.rmdir()
+        daemon = subprocess.Popen([installed, "daemon"], cwd=home, env=env)
+        wait_for(lambda: cli("status", "writing")["state"] == "DONE")
+        wait_for(lambda: cli("status", "pending")["state"] == "RUNNING")
+        assert starts.read_text().splitlines()[-2:] == ["writing", "pending"]
+    finally:
+        (home / "restarted").touch()
+        for name in ("first", "second", "third", "cancel", "other", "active", "after", "last",
+                     "long", "next", "parallel", "writing", "pending"):
+            (home / f"release-{name}").touch()
+        if installer and installer.poll() is None:
+            stop(installer)
         if daemon:
             stop(daemon)
         stop(hub)

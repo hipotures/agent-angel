@@ -133,6 +133,68 @@ esac
     fs::write(&record, r#"{"status":"DONE"}"#).unwrap();
     assert!(install().status.success());
 }
+
+#[test]
+fn failed_update_preserves_installed_files() {
+    let home = Home::new();
+    for (name, script) in [
+        (
+            "systemctl",
+            "echo \"$*\" >> \"$HOME/calls\"; test \"$2\" != restart",
+        ),
+        ("systemd-run", "echo schedule >> \"$HOME/calls\"; exit 1"),
+    ] {
+        let path = home.0.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let previous = [
+        (".local/bin/a2", "old executable"),
+        (
+            ".config/agent-angel/node.toml",
+            angel_node::runtime::DEFAULT,
+        ),
+        (".agents/skills/a2/SKILL.md", "old skill"),
+        (".config/systemd/user/angeld.service", "old unit"),
+    ];
+    for (relative, contents) in previous {
+        let path = home.0.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let run = home.0.join(".local/state/agent-angel/runs/run-1/run.json");
+    fs::create_dir_all(run.parent().unwrap()).unwrap();
+    let install = |state: &str| {
+        fs::write(&run, serde_json::json!({"status":state}).to_string()).unwrap();
+        let out = home
+            .command()
+            .env("PATH", &home.0)
+            .args([
+                "install",
+                "--yes",
+                "--defer",
+                "--hub-url",
+                "http://localhost:9000",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        for (relative, contents) in previous {
+            assert_eq!(fs::read_to_string(home.0.join(relative)).unwrap(), contents);
+        }
+        assert!(!home.0.join(".local/bin/angeld").is_symlink());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for status in ["QUEUED", "SUBMITTED", "RUNNING", "PAUSED"] {
+        assert!(install(status).contains("unable to schedule"));
+    }
+    let updates = home.0.join(".local/state/agent-angel/updates");
+    assert_eq!(fs::read_dir(updates).unwrap().count(), 0);
+    let calls = fs::read_to_string(home.0.join("calls")).unwrap();
+    assert!(!calls.contains("restart"));
+    assert!(install("DONE").contains("rolled back"));
+}
+
 #[test]
 fn install_from_plain_herdr_pane_skips_console_detection() {
     let home = Home::new();

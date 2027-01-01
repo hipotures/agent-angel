@@ -20,6 +20,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 mod memo;
 mod telemetry;
+pub mod update;
 pub const DEFAULT: &str = include_str!("node.toml");
 pub const WATCH_PROFILE: &str = "watch";
 pub fn watch_policy() -> SandboxPolicy {
@@ -96,10 +97,14 @@ fn now() -> i64 {
 pub fn atomic(p: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = p.with_extension(EventId::random().to_string());
     let mut f = fs::File::create_new(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    fs::rename(tmp, p)?;
-    Ok(())
+    let result = f
+        .write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .and_then(|_| fs::rename(&tmp, p));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    Ok(result?)
 }
 fn boot() -> String {
     fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default()
@@ -118,6 +123,10 @@ struct Record {
     start: i64,
     #[serde(default)]
     order: u64,
+    // Persist the event together with the state. If angeld exits after the
+    // append but before clearing this field, the Hub deduplicates by ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_transition: Option<Event>,
 }
 impl Record {
     fn save(&self) -> Result<()> {
@@ -129,14 +138,50 @@ impl Record {
     fn path(&self) -> &Path {
         &self.spec.session.session_dir
     }
-    fn transition(&mut self, n: &Node, event: RunEvent, exit_code: Option<i32>) -> Result<()> {
+    fn stage_transition(&mut self, event: RunEvent, exit_code: Option<i32>) -> Result<()> {
+        ensure!(self.pending_transition.is_none(), "unpublished transition");
         self.status = self.status.apply(event)?;
+        self.pending_transition = Some(Event {
+            node_id: self.spec.agent_node_id,
+            event_id: EventId::random(),
+            created_at_ms: now(),
+            payload: EventBody::Transition {
+                run_id: self.spec.id,
+                event,
+                exit_code,
+            },
+        });
+        Ok(())
+    }
+    fn transition(&mut self, n: &Node, event: RunEvent, exit_code: Option<i32>) -> Result<()> {
+        self.stage_transition(event, exit_code)?;
+        self.publish(n)
+    }
+    fn publish(&mut self, n: &Node) -> Result<()> {
+        let Some(event) = &self.pending_transition else {
+            return Ok(());
+        };
+        ensure!(
+            event.node_id == n.id
+                && matches!(
+                    event.payload, EventBody::Transition { run_id, .. } if run_id == self.spec.id
+                ),
+            "invalid pending transition for {}",
+            self.spec.id
+        );
         self.save()?;
-        n.emit(EventBody::Transition {
-            run_id: self.spec.id,
-            event,
-            exit_code,
-        })
+        n.append(event)?;
+        self.pending_transition = None;
+        if let Err(e) = self.save() {
+            eprintln!("clear delivered transition for {}: {e:#}", self.spec.id);
+        }
+        Ok(())
+    }
+    async fn publish_before_release(&mut self, n: &Node) {
+        while let Err(e) = self.publish(n) {
+            eprintln!("retry transition before releasing {}: {e:#}", self.spec.id);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     }
 }
 fn memo_metadata(path: &Path) -> Result<(String, String)> {
@@ -167,6 +212,8 @@ fn next_ready(pending: &Pending, active: &Active) -> Option<u64> {
 }
 struct Node {
     launches: tokio::sync::Mutex<Pending>,
+    dispatch_gate: tokio::sync::RwLock<()>,
+    operations: Arc<tokio::sync::RwLock<()>>,
     ready: tokio::sync::Notify,
     id: NodeId,
     c: Config,
@@ -179,18 +226,27 @@ impl Node {
         self.emit_with_id(EventId::random(), payload)
     }
     fn emit_with_id(&self, event_id: EventId, payload: EventBody) -> Result<()> {
-        let _g = self.lock.lock().unwrap();
-        let e = Event {
+        self.append(&Event {
             node_id: self.id,
             event_id,
             created_at_ms: now(),
             payload,
-        };
+        })
+    }
+    fn append(&self, e: &Event) -> Result<()> {
+        let mut line = to_vec(e)?;
+        line.push(b'\n');
+        let _g = self.lock.lock().unwrap();
         let mut f = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(spool())?;
-        writeln!(f, "{}", serde_json::to_string(&e)?)?;
+        let offset = f.metadata()?.len();
+        if let Err(e) = f.write_all(&line) {
+            // A partial line would make all subsequent retries unreadable.
+            f.set_len(offset)?;
+            return Err(e.into());
+        }
         f.sync_data()?;
         Ok(())
     }
@@ -311,6 +367,7 @@ impl Node {
         fs::create_dir(dir(id))?;
         let rec = Record {
             order: pending.keys().next_back().copied().unwrap_or(0) + 1,
+            pending_transition: None,
             status: if s.queue.is_some() {
                 RunState::Queued
             } else {
@@ -326,8 +383,12 @@ impl Node {
                 spec: Box::new(rec.spec.clone()),
             })?;
         }
+        // Never await this gate while holding launches. During a handover
+        // even the first job in a new queue must wait for the next daemon.
+        let dispatch = self.dispatch_gate.try_read().ok();
         if rec.spec.queue.is_some()
-            && (pending.values().any(|r| r.spec.queue == rec.spec.queue)
+            && (dispatch.is_none()
+                || pending.values().any(|r| r.spec.queue == rec.spec.queue)
                 || self
                     .active
                     .lock()
@@ -343,7 +404,9 @@ impl Node {
         // Reset the submitting turn once, never a later turn at dispatch time.
         if let Some(c) = reset {
             let n = self.clone();
+            let operation = n.operations.clone().try_read_owned()?;
             tokio::spawn(async move {
+                let _operation = operation;
                 let _g = n.console.lock().await;
                 if let Err(e) =
                     send(&c, Agent(c.agent).reset_command(), Duration::from_secs(120)).await
@@ -410,6 +473,7 @@ impl Node {
     async fn dispatch(self: &Arc<Self>) {
         loop {
             self.ready.notified().await;
+            let _dispatch = self.dispatch_gate.read().await;
             let mut pending = self.launches.lock().await;
             while fs::read_to_string(state().join("approval")).is_ok_and(|v| v == self.c.hub_url) {
                 let Some(order) = next_ready(&pending, &self.active.lock().unwrap()) else {
@@ -458,7 +522,12 @@ impl Node {
         let path = rec.path().to_owned();
         tokio::spawn(async move {
             if let Err(e) = monitor(&n, rec, p, child).await {
-                eprintln!("monitor: {e:#}")
+                // A failed wait is not evidence that the process has exited.
+                eprintln!(
+                    "monitor for {} failed, keeping queue blocked: {e:#}",
+                    path.display()
+                );
+                return;
             }
             n.active.lock().unwrap().remove(&path);
             n.ready.notify_one();
@@ -473,9 +542,12 @@ impl Node {
                 matches!(cmd.action, Action::Stop { .. }),
                 "queued run can only be stopped"
             );
-            r.transition(self, RunEvent::Stopped, None)?;
-            pending.remove(&r.order);
-            return Ok(());
+            let result = r.transition(self, RunEvent::Stopped, None);
+            // A stopped job must not be dispatched if only the append failed.
+            if result.is_ok() || Record::load(id)?.status.terminal() {
+                pending.remove(&r.order);
+            }
+            return result;
         }
         drop(pending);
         let path = r.path();
@@ -679,11 +751,11 @@ async fn monitor(
     let mut publishes_visualis = visualis_availability.has_outage();
     let mut last = None;
     let exit = loop {
-        if let Some(task) = wait.as_mut() {
-            if task.is_finished() {
-                let s = task.await??;
-                break s.code().or_else(|| s.signal().map(|v| 128 + v));
-            }
+        if let Some(task) = wait.as_mut()
+            && task.is_finished()
+        {
+            let s = task.await??;
+            break s.code().or_else(|| s.signal().map(|v| 128 + v));
         }
         if p.timeout_secs
             .is_some_and(|s| (now() - r.start) / 1000 >= s as i64)
@@ -692,9 +764,13 @@ async fn monitor(
             failure = Some(Failure::Timeout);
         }
         let paused = FileA2Control.is_paused(&path).unwrap_or(false);
-        if paused != (r.status == RunState::Paused) {
+        // A temporary storage failure must never detach the child or allow
+        // another job on its queue. Keep polling health and retry in order.
+        if let Err(e) = r.publish(n) {
+            eprintln!("retry transition {id}: {e:#}");
+        } else if paused != (r.status == RunState::Paused) {
             heartbeat = SystemTime::now();
-            r.transition(
+            if let Err(e) = r.transition(
                 n,
                 if paused {
                     RunEvent::PausedMarkerCreated
@@ -702,7 +778,9 @@ async fn monitor(
                     RunEvent::PausedMarkerRemoved
                 },
                 None,
-            )?;
+            ) {
+                eprintln!("record pause state {id}: {e:#}");
+            }
         }
         if last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30)) {
             last = Some(Instant::now());
@@ -799,7 +877,9 @@ async fn monitor(
                 metrics["xid"] = json!(event);
                 let _ = FileA2Control.request_pause(&path, "GPU_XID");
                 let _ = summary(&r, "GPU_XID", &metrics, peak);
-                n.emit(EventBody::Alert { run_id: id, report })?;
+                if let Err(e) = n.emit(EventBody::Alert { run_id: id, report }) {
+                    eprintln!("record XID alert {id}: {e:#}");
+                }
             }
             let mut danger = false;
             for probe in probes {
@@ -844,7 +924,9 @@ async fn monitor(
                         metrics["top"] = json!(top);
                     }
                     let _ = summary(&r, &code, &metrics, peak);
-                    n.emit(EventBody::Alert { run_id: id, report })?;
+                    if let Err(e) = n.emit(EventBody::Alert { run_id: id, report }) {
+                        eprintln!("record alert {id}: {e:#}");
+                    }
                 }
             }
             if !danger {
@@ -938,16 +1020,13 @@ async fn monitor(
             },
         }
     };
-    r.status = r.status.apply(event)?;
-    r.save()?;
+    r.publish_before_release(n).await;
+    r.stage_transition(event, exit)?;
     if let Err(e) = summary(&r, &format!("exit={exit:?} {event:?}"), &metrics, peak) {
         eprintln!("summary: {e}")
     }
-    n.emit(EventBody::Transition {
-        run_id: id,
-        event,
-        exit_code: exit,
-    })
+    r.publish_before_release(n).await;
+    Ok(())
 }
 fn approval(n: &Node, status: NodeState) -> Result<()> {
     let path = state().join("approval");
@@ -1030,7 +1109,10 @@ async fn session(n: &Arc<Node>) -> Result<()> {
             socket.send(Message::Text(serde_json::to_string(&NodeFrame::Memo{request_id,memo})?.into())).await?;
         },
         HubFrame::Command(cmd) if status==NodeState::Approved=>{
+        // Leave the command unclaimed until the new node can handle it.
+        let operation=n.operations.clone().read_owned().await;
         let n=n.clone();tokio::spawn(async move{
+        let _operation=operation;
         let log=state().join("commands").join(cmd.command_id.to_string());
         let error=match fs::File::create_new(&log){
         Ok(_)=>{let e=n.action(&cmd).await.err().map(|e|e.to_string());let _=atomic(&log,&json!(e).to_string().into_bytes());e},
@@ -1105,6 +1187,8 @@ pub async fn daemon() -> Result<()> {
     let listener = UnixListener::bind(sock)?;
     let n = Arc::new(Node {
         launches: tokio::sync::Mutex::new(Pending::new()),
+        dispatch_gate: tokio::sync::RwLock::new(()),
+        operations: Arc::new(tokio::sync::RwLock::new(())),
         ready: tokio::sync::Notify::new(),
         id: super::node_id(&state())?,
         c: config()?,
@@ -1118,6 +1202,7 @@ pub async fn daemon() -> Result<()> {
             continue;
         }
         let mut rec: Record = from_slice(&fs::read(file)?)?;
+        rec.publish(&n)?;
         if rec.status.terminal() {
             continue;
         }
@@ -1163,10 +1248,18 @@ pub async fn daemon() -> Result<()> {
         tokio::spawn(async move {
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
-            if reader.read_line(&mut line).await.is_ok() {
-                let reply = handle(&n, &line)
-                    .await
-                    .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            if let Ok(1..) = reader.read_line(&mut line).await {
+                if update::handle(&n, &line, &mut reader).await {
+                    return;
+                }
+                let operation = n.operations.try_read();
+                let reply = if operation.is_ok() {
+                    handle(&n, &line)
+                        .await
+                        .unwrap_or_else(|e| json!({"error":e.to_string()}))
+                } else {
+                    json!({"error":"angeld is restarting for an update, retry shortly"})
+                };
                 let _ = reader
                     .get_mut()
                     .write_all(format!("{reply}\n").as_bytes())

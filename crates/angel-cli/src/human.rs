@@ -715,6 +715,10 @@ pub fn runs_compact(rows: &[Value], opts: StatusOptions) {
 
 pub fn human(value: &Value) {
     match value {
+        Value::Object(_) if value["deferred"] == true => {
+            println!("Update scheduled. Current workloads will keep running.");
+            println!("Follow progress with journalctl --user -fu angeld-update.service");
+        }
         Value::Array(rows) if rows.is_empty() => println!("No entries"),
         Value::Array(rows)
             if rows[0].get("remaining_5h_pct").is_some()

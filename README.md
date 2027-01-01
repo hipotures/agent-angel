@@ -42,14 +42,51 @@ the `angeld` user service. Existing configuration is preserved unless a new
 Hub URL is supplied. Run the same command for upgrades. A failed Git update
 stops installation. Use `make install-local` for an intentional build of the
 current checkout without fetching, such as a detached release tag.
-The installer checks outstanding runs before restarting an active daemon
-because its log readers and process watchers are needed until runs finish.
 
 Expect `active` and `true` for `angeld`, `hub`, `systemd`, `bwrap` and
 `cgroups`. Run `a2 doctor --verify-sandbox` to test workload isolation.
 If the node is `PENDING`, have the Hub operator verify the ID from
 `~/.local/state/agent-angel/node_id` and run `a2 node approve ID`.
 Wait for `APPROVED` before submitting work.
+
+### Upgrade a busy node
+
+Run `make install` as usual. On an idle node it installs immediately. On a
+busy node it schedules a private copy of the new binary in the systemd user
+service `angeld-update.service` and returns. **Scheduled** means the old
+daemon is still supervising the running jobs. You can close the terminal.
+Keep the systemd user manager running until the update finishes.
+
+The updater holds new queue starts while active jobs finish, including
+paused jobs. You can still stop or unpause them. Unqueued work can extend
+the wait. The old daemon finishes reading the logs and recording the exit
+status. It then briefly blocks submissions while the installer validates
+the saved queue and restarts the service. Retry a submission that reports
+an update in progress. The new daemon restores the queue in its original
+order. There is no need to resubmit pending jobs.
+
+For the first upgrade from a daemon without handover support, the updater
+waits for the entire queue to drain. Avoid new submissions during this
+first upgrade. Changing `HUB_URL` also requires the old queue to drain and
+the old Hub to receive pending events.
+
+```sh
+systemctl --user status angeld-update.service
+journalctl --user -fu angeld-update.service
+# Cancel while the updater is still waiting. Dispatch resumes automatically.
+systemctl --user stop angeld-update.service
+```
+
+The update service is transient. After it exits, check its journal with
+`journalctl --user -u angeld-update.service -n 30` and run `a2 doctor`.
+If the user manager stops or the host reboots during the wait, run
+`make install` again. A failed scheduling attempt leaves the installation
+untouched. If systemd rejects the restart, the installer restores the
+previous files and requests a start of the previously active service.
+
+`make install-local` uses the same upgrade mechanism without pulling Git
+changes. Direct `a2 install --yes` fails fast on a busy node. Add `--defer`
+for the background service or `--wait` to wait in the foreground.
 
 ### Prerequisites
 
@@ -242,8 +279,8 @@ request a cooperative stop. A stop affects just that step. To cancel a batch,
 cancel waiting steps first. Check `a2 commands` and `a2 status RUN_ID` for
 confirmation. Stop reasons are visible on the Hub. Never include secrets.
 
-Upgrade the Hub, CLI and node together. Run `make install` on each idle node
-to synchronize, refresh the bundled skill and restart the daemon.
+Upgrade the Hub, CLI and node together. Run `make install` on each node
+and check the [upgrade status](#upgrade-a-busy-node) if it was busy.
 
 ### Commands and memos
 
